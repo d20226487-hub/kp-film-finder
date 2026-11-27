@@ -21,7 +21,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import PlainTextResponse, StreamingResponse
 from pydantic import BaseModel
 
-from app.main import FatalApiError, db, fold, get_settings, sites_for, vb_cache_key, vb_lookup
+from app.main import FatalApiError, db, fold, get_settings, sites_for, vb_cache_read, vb_cache_write, vb_lookup
 
 log = logging.getLogger("bulk")
 router = APIRouter()
@@ -116,14 +116,7 @@ async def _process(job_id: str):
 
             sem = asyncio.Semaphore(max(1, int(s.get("concurrency") or 5)))
             # cache: one read and one write per batch instead of two connections per film
-            cached = {}
-            if not job["refresh"]:
-                ttl = int(float(s.get("cache_hours") or 0) * 3600)
-                keys = {vb_cache_key(s, r["kinopoisk_id"]): r["kinopoisk_id"] for r in rows}
-                with db() as c:
-                    for cr in c.execute(f"SELECT key, data FROM cache WHERE fetched_at > ? AND key IN "
-                                        f"({','.join('?' * len(keys))})", [int(time.time()) - ttl, *keys]):
-                        cached[keys[cr["key"]]] = json.loads(cr["data"])
+            cached = {} if job["refresh"] else vb_cache_read(s, [r["kinopoisk_id"] for r in rows])
             fresh = {}
 
             async def one(seq, kp_id):
@@ -161,10 +154,8 @@ async def _process(job_id: str):
                     json.dumps(res["translators"], ensure_ascii=False), json.dumps(res["qualities"]),
                     json.dumps(res["blocked"]), res.get("last_update"), job_id, seq,
                 ))
+            vb_cache_write(s, fresh)
             with db() as c:
-                now = int(time.time())
-                c.executemany("INSERT OR REPLACE INTO cache(key, data, fetched_at) VALUES (?,?,?)",
-                              [(vb_cache_key(s, k), json.dumps(v, ensure_ascii=False), now) for k, v in fresh.items()])
                 c.executemany(
                     "UPDATE bulk_items SET state='done', in_db=?, videos=?, title=?, year=?, kind=?, translators=?, "
                     "qualities=?, blocked=?, last_update=?, error=NULL WHERE job_id=? AND seq=?", ok_rows)

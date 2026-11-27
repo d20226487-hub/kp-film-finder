@@ -80,6 +80,7 @@ def init_db():
             );
             CREATE INDEX IF NOT EXISTS idx_entries_kp ON entries(kinopoisk_id);
             CREATE TABLE IF NOT EXISTS cache (key TEXT PRIMARY KEY, data TEXT, fetched_at INTEGER);
+            CREATE INDEX IF NOT EXISTS idx_cache_fetched ON cache(fetched_at);
             -- every film seen in a Kinopoisk response; enriches bulk-check results for free
             CREATE TABLE IF NOT EXISTS kp_films (
                 id INTEGER PRIMARY KEY, name TEXT, name_orig TEXT, year TEXT, type TEXT,
@@ -386,6 +387,37 @@ def vb_cache_key(s: dict, kp_id: int) -> str:
     return f"vb:{s['vb_base_url']}:{kp_id}"
 
 
+def cache_ttl(s: dict) -> int:
+    return int(float(s.get("cache_hours") or 0) * 3600)
+
+
+def vb_cache_read(s: dict, kp_ids: list[int]) -> dict[int, dict]:
+    """Fresh cached video-DB results for many films in one query (chunks of 500)."""
+    keys = {vb_cache_key(s, k): k for k in kp_ids}
+    out: dict[int, dict] = {}
+    ttl = cache_ttl(s)
+    if not keys or ttl <= 0:
+        return out
+    key_list = list(keys)
+    with db() as c:
+        for i in range(0, len(key_list), 500):
+            chunk = key_list[i:i + 500]
+            for r in c.execute(f"SELECT key, data FROM cache WHERE fetched_at > ? AND key IN ({','.join('?' * len(chunk))})",
+                               [int(time.time()) - ttl, *chunk]):
+                out[keys[r["key"]]] = json.loads(r["data"])
+    return out
+
+
+def vb_cache_write(s: dict, results: dict[int, dict]):
+    """Stores many video-DB results in one transaction."""
+    if not results:
+        return
+    now = int(time.time())
+    with db() as c:
+        c.executemany("INSERT OR REPLACE INTO cache(key, data, fetched_at) VALUES (?,?,?)",
+                      [(vb_cache_key(s, k), json.dumps(v, ensure_ascii=False), now) for k, v in results.items()])
+
+
 async def vb_lookup(client: httpx.AsyncClient, s: dict, kp_id: int, use_cache=True, store=True) -> dict:
     """store=False: caller writes the cache itself (bulk jobs do it once per batch)."""
     if not s["vb_token"]:
@@ -489,19 +521,28 @@ async def check_items(job: dict, client: httpx.AsyncClient, s: dict, items: list
     job["total"] = len(items)
     job["done"] = 0
     sem = asyncio.Semaphore(max(1, int(s.get("concurrency") or 5)))
+    # one cache read and one cache write for the whole list instead of two DB connections per film
+    cached = vb_cache_read(s, [it["kinopoisk_id"] for it in items]) if use_cache else {}
+    fresh: dict[int, dict] = {}
 
     async def one(it):
+        kp_id = it["kinopoisk_id"]
+        if kp_id in cached:
+            it["vb"] = cached[kp_id]
+            job["done"] += 1
+            return
         async with sem:
             try:
-                it["vb"] = await vb_lookup(client, s, it["kinopoisk_id"], use_cache=use_cache)
+                it["vb"] = fresh[kp_id] = await vb_lookup(client, s, kp_id, use_cache=False, store=False)
             except Exception as e:  # noqa: BLE001
                 it["vb"] = None
                 it["vb_error"] = str(e)
                 if len(job["errors"]) < 20:
-                    job["errors"].append(f"{it['kinopoisk_id']}: {e}")
+                    job["errors"].append(f"{kp_id}: {e}")
             job["done"] += 1
 
     await asyncio.gather(*(one(it) for it in items))
+    vb_cache_write(s, fresh)
     site_map = sites_for([it["kinopoisk_id"] for it in items])
     for it in items:
         it["sites"] = site_map.get(it["kinopoisk_id"], [])
@@ -669,7 +710,7 @@ async def kp_filters():
     s = get_settings()
     try:
         async with httpx.AsyncClient(timeout=20) as client:
-            data = await kp_get(client, s, "/api/v2.2/films/filters", {}, True, ttl=7 * 86400)
+            data = await kp_get(client, s, FILTERS_PATH, {}, True, ttl=FILTERS_TTL)
     except ApiError as e:
         raise HTTPException(502, str(e))
     genres = sorted((g for g in data.get("genres", []) if g.get("genre")), key=lambda g: g["genre"])
@@ -836,10 +877,52 @@ def export_entries(site: str = ""):
                              headers={"Content-Disposition": "attachment; filename=entries.csv"})
 
 
+FILTERS_PATH = "/api/v2.2/films/filters"
+FILTERS_TTL = 7 * 86400  # genre/country lists change rarely: kept a week regardless of the cache setting
+CACHE_CLEAN_EVERY = 3600
+
+
+def clean_expired_cache() -> int:
+    """Deletes cache entries past their lifetime, so the database stops growing (SQLite reuses the freed pages)."""
+    s = get_settings()
+    now = int(time.time())
+    filters_like = f"kp:%{FILTERS_PATH}%"
+    with db() as c:
+        n = c.execute("DELETE FROM cache WHERE key NOT LIKE ? AND fetched_at < ?", (filters_like, now - cache_ttl(s))).rowcount
+        n += c.execute("DELETE FROM cache WHERE key LIKE ? AND fetched_at < ?", (filters_like, now - FILTERS_TTL)).rowcount
+    return n
+
+
+async def _cache_janitor():
+    log = logging.getLogger("uvicorn.error")
+    while True:
+        try:
+            n = await asyncio.to_thread(clean_expired_cache)
+            if n:
+                log.info("cache cleanup: removed %d expired entries", n)
+        except Exception:  # noqa: BLE001 - never let cleanup take the app down
+            log.exception("cache cleanup failed")
+        await asyncio.sleep(CACHE_CLEAN_EVERY)
+
+
+_JANITOR: set = set()
+
+
+@app.on_event("startup")
+async def _start_cache_janitor():
+    t = asyncio.create_task(_cache_janitor())
+    _JANITOR.add(t)
+
+
 @app.post("/api/cache/clear")
 def clear_cache():
     with db() as c:
         n = c.execute("DELETE FROM cache").rowcount
+    try:
+        with db() as c:
+            c.execute("VACUUM")  # give the freed space back to the disk (explicit action, may take a few seconds)
+    except sqlite3.OperationalError:
+        pass  # busy (e.g. a bulk check is writing): space is still reused, just not returned to the disk now
     return {"deleted": n}
 
 
