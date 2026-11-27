@@ -1,8 +1,11 @@
 """KP Gap Finder: popular Kinopoisk films -> present in video DB (apivb)? -> already on our sites?"""
 import asyncio
+import base64
+import binascii
 import csv
 import io
 import json
+import logging
 import os
 import re
 import secrets
@@ -15,9 +18,9 @@ from pathlib import Path
 from typing import Optional
 
 import httpx
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.openapi.docs import get_swagger_ui_html
 from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
-from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from pydantic import BaseModel
 
 DB_PATH = os.getenv("DB_PATH", str(Path(__file__).resolve().parent.parent / "data" / "app.db"))
@@ -135,22 +138,61 @@ def cache_set(key: str, data):
 
 # ---------------------------------------------------------------- auth
 
-security = HTTPBasic(auto_error=False)
+PUBLIC_PATHS = {"/healthz"}  # Docker health check: must answer without a password or Traefik drops the container
 
 
-def auth(creds: Optional[HTTPBasicCredentials] = Depends(security)):
-    if not APP_PASSWORD:
+def _basic_credentials(request: Request) -> Optional[tuple[bytes, bytes]]:
+    """Parses the Basic auth header ourselves: FastAPI's HTTPBasic only accepts ASCII,
+    which would make passwords with Cyrillic letters impossible."""
+    scheme, _, value = request.headers.get("authorization", "").partition(" ")
+    if scheme.lower() != "basic" or not value:
+        return None
+    try:
+        user, sep, password = base64.b64decode(value.strip(), validate=True).partition(b":")
+    except (binascii.Error, ValueError):
+        return None
+    return (user, password) if sep else None
+
+
+def auth(request: Request):
+    """HTTP Basic auth for every route (pages, API, docs) when APP_PASSWORD is set."""
+    if not APP_PASSWORD or request.url.path in PUBLIC_PATHS:
         return
-    ok = creds is not None and secrets.compare_digest(creds.username, APP_USER) and secrets.compare_digest(
-        creds.password, APP_PASSWORD
-    )
+    creds = _basic_credentials(request)
+    ok = False
+    if creds:
+        # browsers send UTF-8 (we ask for it via charset="UTF-8"); some older clients use Latin-1
+        for enc in ("utf-8", "latin-1"):
+            try:
+                user_ok = secrets.compare_digest(creds[0], APP_USER.encode(enc))
+                pass_ok = secrets.compare_digest(creds[1], APP_PASSWORD.encode(enc))
+            except UnicodeEncodeError:
+                continue
+            if user_ok and pass_ok:
+                ok = True
+                break
     if not ok:
-        raise HTTPException(401, "Требуется авторизация", headers={"WWW-Authenticate": "Basic"})
+        raise HTTPException(401, "Требуется авторизация",
+                            headers={"WWW-Authenticate": 'Basic realm="KP Gap Finder", charset="UTF-8"'})
 
 
-# /docs is our Russian user guide; the auto-generated API reference lives at /api/docs
-app = FastAPI(title="KP Gap Finder", dependencies=[Depends(auth)], docs_url="/api/docs", redoc_url=None)
+# FastAPI's built-in docs routes would bypass the auth dependency, so they are disabled here
+# and re-added below as ordinary (protected) routes. /docs is our Russian user guide.
+app = FastAPI(title="KP Gap Finder", dependencies=[Depends(auth)], docs_url=None, redoc_url=None, openapi_url=None)
 README_PATH = Path(__file__).resolve().parent.parent / "README.md"
+if not APP_PASSWORD:
+    logging.getLogger("uvicorn.error").warning(
+        "APP_PASSWORD is not set: the app is open to anyone who can reach it (fine on 127.0.0.1, not on a server)")
+
+
+@app.get("/api/openapi.json", include_in_schema=False)
+def openapi_schema():
+    return app.openapi()
+
+
+@app.get("/api/docs", include_in_schema=False)
+def api_reference():
+    return get_swagger_ui_html(openapi_url="/api/openapi.json", title="KP Gap Finder — API")
 
 
 @app.on_event("startup")

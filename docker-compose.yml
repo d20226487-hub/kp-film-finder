@@ -5,7 +5,8 @@ services:
     restart: unless-stopped
     environment:
       APP_USER: ${APP_USER:-admin}
-      APP_PASSWORD: ${APP_PASSWORD:-}
+      # required: the app is public on the VPS, so compose refuses to start without a password
+      APP_PASSWORD: ${APP_PASSWORD:?Set APP_PASSWORD in .env (password for the web UI)}
     volumes:
       - kpgap-data:/data
     networks:

@@ -4,7 +4,7 @@ services:
   kp-gap-finder:
     build: .
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"   # this computer only; set APP_PASSWORD to require a login
     environment:
       APP_USER: ${APP_USER:-admin}
       APP_PASSWORD: ${APP_PASSWORD:-}
