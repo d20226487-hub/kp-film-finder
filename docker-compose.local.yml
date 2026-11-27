@@ -1,0 +1,15 @@
+# Run without Traefik for local testing:  docker compose -f docker-compose.local.yml up --build
+# then open http://localhost:8000
+services:
+  kp-gap-finder:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      APP_USER: ${APP_USER:-admin}
+      APP_PASSWORD: ${APP_PASSWORD:-}
+    volumes:
+      - kpgap-data:/data
+
+volumes:
+  kpgap-data:

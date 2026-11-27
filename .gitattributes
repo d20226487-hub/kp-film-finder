@@ -1,0 +1,3 @@
+# keep these byte-for-byte (UTF-16 scripts, icons)
+*.vbs binary
+*.ico binary

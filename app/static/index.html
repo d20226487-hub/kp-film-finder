@@ -1,0 +1,1049 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<title>KP Gap Finder</title>
+<script>
+  // apply saved theme before first paint: auto | light | dark
+  try { const t = localStorage.getItem('theme'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; } catch (e) {}
+</script>
+<style>
+  :root {
+    color-scheme: light;
+    --bg: #f5f6f8; --card: #fff; --input: #fff; --text: #1d2129; --muted: #6b7280; --line: #e3e6ea;
+    --accent: #2f6fed; --ok: #15803d; --ok-bg: #dcfce7; --warn: #a16207; --warn-bg: #fef3c7;
+    --bad: #b91c1c; --bad-bg: #fee2e2; --mute-bg: #eef0f3;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      color-scheme: dark;
+      --bg: #111418; --card: #1a1e24; --input: #111418; --text: #e6e8eb; --muted: #9aa3ad; --line: #2b3139;
+      --accent: #5b8cff; --ok: #4ade80; --ok-bg: #14301f; --warn: #fbbf24; --warn-bg: #3a2e0f;
+      --bad: #f87171; --bad-bg: #3b1717; --mute-bg: #242a31;
+    }
+  }
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --bg: #111418; --card: #1a1e24; --input: #111418; --text: #e6e8eb; --muted: #9aa3ad; --line: #2b3139;
+    --accent: #5b8cff; --ok: #4ade80; --ok-bg: #14301f; --warn: #fbbf24; --warn-bg: #3a2e0f;
+    --bad: #f87171; --bad-bg: #3b1717; --mute-bg: #242a31;
+  }
+  .theme-switch { margin-left: auto; flex: none; }
+  header { gap: 16px; }
+  nav { flex: 1 1 auto; min-width: 0; }
+  nav a.nav-link { padding: 16px 12px; color: var(--muted); white-space: nowrap; border-bottom: 2px solid transparent; line-height: inherit; display: block; }
+  nav { align-items: stretch; }
+  nav a.nav-link:hover { color: var(--text); text-decoration: none; }
+  @media (max-width: 960px) {
+    header { flex-wrap: wrap; padding: 8px 12px 0; gap: 8px; }
+    header h1 { font-size: 15px; }
+    nav { order: 3; flex-basis: 100%; }
+    nav button, nav a.nav-link { padding: 10px 10px; }
+  }
+  .theme-switch .seg { margin: 0; }
+  .theme-switch .seg button { padding: 5px 10px; font-size: 13px; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.45 system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background: var(--bg); color: var(--text); }
+  header { display: flex; align-items: center; gap: 24px; padding: 0 20px; background: var(--card); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 5; }
+  header h1 { font-size: 16px; margin: 0; white-space: nowrap; }
+  nav { display: flex; gap: 4px; overflow-x: auto; }
+  nav button { background: none; border: 0; border-bottom: 2px solid transparent; padding: 16px 12px; color: var(--muted); font: inherit; cursor: pointer; white-space: nowrap; }
+  nav button.active { color: var(--text); border-bottom-color: var(--accent); font-weight: 600; }
+  main { max-width: 1400px; margin: 0 auto; padding: 20px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px; margin-bottom: 16px; }
+  .card h2 { font-size: 15px; margin: 0 0 12px; }
+  .row { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end; }
+  label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+  label.inline { flex-direction: row; align-items: center; gap: 6px; color: var(--text); font-size: 13px; }
+  input, select, textarea { font: inherit; color: var(--text); background: var(--input); border: 1px solid var(--line); border-radius: 6px; padding: 7px 9px; }
+  textarea { width: 100%; min-height: 140px; font-family: ui-monospace, Consolas, monospace; font-size: 13px; }
+  button.btn { font: inherit; border: 1px solid var(--line); background: var(--card); color: var(--text); padding: 7px 14px; border-radius: 6px; cursor: pointer; }
+  button.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.btn.danger { color: var(--bad); }
+  button.btn:disabled { opacity: .5; cursor: default; }
+  .hidden { display: none !important; }
+  .muted { color: var(--muted); }
+  .hint { font-size: 12px; color: var(--muted); margin-top: 8px; }
+  .progress { height: 6px; background: var(--mute-bg); border-radius: 3px; overflow: hidden; margin-top: 10px; }
+  .progress > div { height: 100%; background: var(--accent); width: 0; transition: width .3s; }
+  .stats { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
+  .stat { padding: 8px 12px; border-radius: 8px; background: var(--mute-bg); cursor: pointer; border: 1px solid transparent; }
+  .stat b { font-size: 18px; display: block; }
+  .stat.sel { border-color: var(--accent); }
+  .table-wrap { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+  th { font-size: 12px; color: var(--muted); font-weight: 600; white-space: nowrap; cursor: pointer; user-select: none; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  img.poster { width: 34px; height: 50px; object-fit: cover; border-radius: 3px; background: var(--mute-bg); display: block; }
+  .badge { display: inline-block; padding: 2px 8px; border-radius: 10px; font-size: 12px; white-space: nowrap; }
+  .b-ok { background: var(--ok-bg); color: var(--ok); }
+  .b-warn { background: var(--warn-bg); color: var(--warn); }
+  .b-bad { background: var(--bad-bg); color: var(--bad); }
+  .b-mute { background: var(--mute-bg); color: var(--muted); }
+  .chips { display: flex; gap: 4px; flex-wrap: wrap; }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  .small { font-size: 12px; }
+  .err { color: var(--bad); white-space: pre-wrap; }
+  .grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; }
+  .grid2 label input { width: 100%; }
+  #toast { position: fixed; bottom: 20px; right: 20px; background: var(--text); color: var(--bg); padding: 10px 16px; border-radius: 8px; opacity: 0; transition: opacity .2s; pointer-events: none; max-width: 420px; }
+  #toast.show { opacity: .95; }
+  .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; margin-bottom: 12px; }
+  .seg button { font: inherit; border: 0; background: var(--card); color: var(--muted); padding: 6px 14px; cursor: pointer; }
+  .seg button + button { border-left: 1px solid var(--line); }
+  .seg button.active { background: var(--accent); color: #fff; }
+  .pair { display: flex; gap: 4px; }
+  .pair input { width: 72px; }
+  /* multi-select list of sites (bulk check source) */
+  .msel { margin-top: 12px; border: 1px solid var(--line); border-radius: 8px; padding: 10px; }
+  .msel-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+  .msel-head .title { font-size: 13px; font-weight: 600; margin-right: 4px; }
+  .msel-head input { width: 200px; }
+  .msel-list { max-height: 220px; overflow-y: auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 2px 12px; }
+  .msel-item { display: flex; flex-direction: row; align-items: center; gap: 8px; min-width: 0; padding: 4px 6px; border-radius: 5px; cursor: pointer; font-size: 13px; color: var(--text); }
+  .msel-item:hover { background: var(--mute-bg); }
+  .msel-item input { margin: 0; padding: 0; width: auto; flex: none; }
+  .msel-item span:first-of-type { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .msel-item .cnt { margin-left: auto; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+  .msel-sum { font-size: 12px; color: var(--muted); margin-top: 8px; }
+  .msel-sum b { color: var(--text); }
+  /* sites overview: scales to hundreds of sites (search + scroll instead of chips) */
+  .sites-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 10px; }
+  .sites-head .sum { color: var(--muted); font-size: 13px; }
+  .sites-wrap { max-height: 300px; overflow-y: auto; border: 1px solid var(--line); border-radius: 8px; }
+  .sites-wrap table th { position: sticky; top: 0; background: var(--card); z-index: 1; }
+  .sites-wrap tr.site-row { cursor: pointer; }
+  .sites-wrap tr.site-row:hover td { background: var(--mute-bg); }
+  .sites-wrap tr.site-row.sel td { background: var(--mute-bg); font-weight: 600; }
+  .sites-wrap td:last-child { width: 1%; white-space: nowrap; text-align: right; }
+  /* "app was updated" banner */
+  #update-banner { position: sticky; top: 0; z-index: 50; display: flex; align-items: center; justify-content: center; gap: 12px; flex-wrap: wrap;
+    padding: 10px 16px; background: var(--warn-bg); color: var(--warn); border-bottom: 1px solid var(--line); font-size: 14px; }
+  #update-banner button { font: inherit; padding: 5px 14px; border-radius: 6px; border: 0; background: var(--accent); color: #fff; cursor: pointer; }
+  /* Kinopoisk API usage */
+  .quota { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 12px; color: var(--muted);
+    padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; margin-bottom: 14px; }
+  .quota b { color: var(--text); font-size: 13px; }
+  .qbar { width: 160px; height: 6px; background: var(--mute-bg); border-radius: 3px; overflow: hidden; }
+  .qbar > div { height: 100%; width: 0; background: var(--ok); transition: width .3s; }
+  .qbar.warn > div { background: var(--warn); }
+  .qbar.bad > div { background: var(--bad); }
+  .quota .tag { border: 1px solid var(--line); border-radius: 10px; padding: 1px 8px; }
+  .quota button { font: inherit; background: none; border: 0; color: var(--accent); cursor: pointer; padding: 0; }
+  /* searchable dropdown (genre / country) */
+  .combo { position: relative; }
+  .combo .combo-native { display: none; }
+  .combo input { width: 190px; padding-right: 26px; }
+  .combo::after { content: '▾'; position: absolute; right: 9px; bottom: 8px; color: var(--muted); pointer-events: none; font-size: 12px; }
+  .combo-list { position: absolute; top: calc(100% + 4px); left: 0; min-width: 100%; width: max-content; max-width: 320px; max-height: 280px; overflow-y: auto;
+    background: var(--card); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,.15); z-index: 30; padding: 4px; }
+  .combo-item { padding: 6px 10px; border-radius: 5px; cursor: pointer; color: var(--text); font-size: 13px; white-space: nowrap; }
+  .combo-item.active { background: var(--mute-bg); }
+  .combo-item.sel { font-weight: 600; color: var(--accent); }
+  .combo-item mark { background: none; color: var(--accent); font-weight: 600; }
+  .combo-empty { padding: 6px 10px; color: var(--muted); font-size: 13px; }
+</style>
+</head>
+<body>
+<div id="update-banner" class="hidden">
+  <span>Приложение обновлено — обновите страницу, чтобы получить новую версию. Результаты текущей проверки топа на странице пропадут (их можно сначала выгрузить в CSV).</span>
+  <button onclick="location.reload()">Обновить страницу</button>
+</div>
+<header>
+  <h1>🎬 KP Gap Finder</h1>
+  <nav>
+    <button data-tab="top" class="active">Топ фильмов</button>
+    <button data-tab="bulk">Массовая проверка</button>
+    <button data-tab="sites">Наши сайты</button>
+    <button data-tab="settings">Настройки</button>
+    <a class="nav-link" href="/docs" target="_blank" rel="noopener">Документация ↗</a>
+  </nav>
+  <div class="theme-switch" title="Тема оформления">
+    <div class="seg" id="theme-seg">
+      <button data-theme="auto" title="Как в системе">Авто</button>
+      <button data-theme="light" title="Светлая тема">☀</button>
+      <button data-theme="dark" title="Тёмная тема">☾</button>
+    </div>
+  </div>
+</header>
+
+<main>
+  <!-- ============ TOP ============ -->
+  <section id="tab-top">
+    <div class="card">
+      <h2>Фильмы Кинопоиска → есть в видеобазе? → уже на наших сайтах?</h2>
+      <div class="quota" id="kp-quota">Запросы к API Кинопоиска: загрузка…</div>
+      <div class="seg" id="top-mode">
+        <button data-mode="collection" class="active">Подборки</button>
+        <button data-mode="filter">Фильтр</button>
+        <button data-mode="premieres">Премьеры</button>
+      </div>
+      <div class="row mode-collection">
+        <label>Подборка <select id="top-collection"></select></label>
+      </div>
+      <div class="row mode-filter hidden">
+        <label>Тип <select id="fl-type">
+          <option value="ALL">Все</option><option value="FILM">Фильм</option><option value="TV_SERIES">Сериал</option>
+          <option value="MINI_SERIES">Мини-сериал</option><option value="TV_SHOW">ТВ-шоу</option></select></label>
+        <label>Жанр <select id="fl-genre"><option value="">любой — начните вводить</option></select></label>
+        <label>Страна <select id="fl-country"><option value="">любая — начните вводить</option></select></label>
+        <label>Рейтинг КП <span class="pair"><input id="fl-rfrom" type="number" min="0" max="10" step="0.1" placeholder="от"><input id="fl-rto" type="number" min="0" max="10" step="0.1" placeholder="до"></span></label>
+        <label>Год <span class="pair"><input id="fl-yfrom" type="number" min="1900" max="2100" placeholder="от"><input id="fl-yto" type="number" min="1900" max="2100" placeholder="до"></span></label>
+        <label>Слово в названии <input id="fl-keyword" style="width:140px"></label>
+        <label>Сортировка <select id="fl-order">
+          <option value="NUM_VOTE">По числу голосов</option><option value="RATING">По рейтингу</option><option value="YEAR">По году</option></select></label>
+      </div>
+      <div class="row mode-premieres hidden">
+        <label>Год <input id="pr-year" type="number" min="1990" max="2100" style="width:90px"></label>
+        <label>Месяц <select id="pr-month"></select></label>
+      </div>
+      <div class="row" style="margin-top:12px">
+        <label class="mode-collection mode-filter">Страниц (по 20 фильмов) <input id="top-pages" type="number" min="1" max="50" value="5" style="width:90px"></label>
+        <label class="inline"><input id="top-refresh" type="checkbox"> Без кэша</label>
+        <button class="btn primary" id="top-run">Запустить проверку</button>
+        <span class="muted small" id="top-cost"></span>
+      </div>
+      <div class="hint mode-filter hidden">API Кинопоиска позволяет указать только один жанр и одну страну за запрос и отдаёт не больше 400 фильмов (20 страниц). Сортировки по популярности нет, ближе всего к ней «По числу голосов». Сузить выборку можно фильтрами результатов ниже, они не тратят запросы к API.</div>
+      <div id="top-status" class="hint"></div>
+      <div class="progress hidden" id="top-progress"><div></div></div>
+    </div>
+  </section>
+
+  <!-- ============ BULK ============ -->
+  <section id="tab-bulk" class="hidden">
+    <div class="card">
+      <h2>Массовая проверка ID Кинопоиска по видеобазе</h2>
+      <textarea id="bulk-text" placeholder="Вставьте ID Кинопоиска или ссылки kinopoisk.ru, разделитель любой&#10;326&#10;https://www.kinopoisk.ru/film/435/&#10;535341, 1043758"></textarea>
+      <div class="msel" id="bulk-sites">
+        <div class="msel-head">
+          <span class="title">…и/или все фильмы сайтов</span>
+          <input id="bs-q" placeholder="Поиск сайта">
+          <button class="btn small" id="bs-all">Выбрать все</button>
+          <button class="btn small" id="bs-none">Снять все</button>
+        </div>
+        <div class="msel-list" id="bs-list"></div>
+        <div class="msel-sum" id="bs-sum"></div>
+      </div>
+      <div class="row" style="margin-top:10px">
+        <label class="inline"><input id="bulk-refresh" type="checkbox"> Без кэша</label>
+        <button class="btn primary" id="bulk-run">Запустить проверку</button>
+      </div>
+      <div class="hint">Проверка идёт в фоне на сервере: страницу можно закрыть, а после перезапуска сервера проверка продолжится с того же места. Скорость зависит от видеобазы и настройки «Параллельных запросов».</div>
+      <div id="bulk-status" class="hint"></div>
+    </div>
+
+    <div class="card">
+      <h2>Проверки</h2>
+      <div class="table-wrap"><table id="bulk-jobs"><thead><tr>
+        <th>Создана</th><th>Что проверяем</th><th>Прогресс</th><th>Скорость</th><th>Статус</th><th></th>
+      </tr></thead><tbody></tbody></table></div>
+    </div>
+
+    <section id="bulk-results" class="card hidden">
+      <h2 id="br-title">Результаты</h2>
+      <div class="stats" id="br-stats"></div>
+      <div class="row" style="margin-bottom:12px">
+        <label>Ещё нет на сайте <select id="bf-site"><option value="">ни на одном нашем сайте</option></select></label>
+        <label>Поиск <input id="br-q" placeholder="название / id"></label>
+        <button class="btn" id="br-export">Экспорт CSV</button>
+        <button class="btn" id="br-copy">Копировать ID</button>
+        <button class="btn" id="br-reload">Обновить</button>
+        <span class="muted small" id="br-count"></span>
+      </div>
+      <div class="table-wrap"><table id="br-table"><thead></thead><tbody></tbody></table></div>
+      <div class="row" style="margin-top:10px">
+        <button class="btn" id="br-prev">‹ Назад</button>
+        <span id="br-page" class="muted"></span>
+        <button class="btn" id="br-next">Далее ›</button>
+      </div>
+    </section>
+  </section>
+
+  <!-- ============ RESULTS (top films) ============ -->
+  <section id="results" class="card hidden">
+    <div class="stats" id="stats"></div>
+    <div class="row" style="margin-bottom:12px">
+      <label>Ещё нет на сайте <select id="f-site"><option value="">ни на одном нашем сайте</option></select></label>
+      <label>Поиск <input id="f-q" placeholder="название / id"></label>
+      <label>Тип <select id="f-type"><option value="">любой</option></select></label>
+      <label>Жанр <select id="f-genre"><option value="">любой</option></select></label>
+      <label>Страна <select id="f-country"><option value="">любая</option></select></label>
+      <label>Год <span class="pair"><input id="f-yfrom" type="number" placeholder="от"><input id="f-yto" type="number" placeholder="до"></span></label>
+      <label>Рейтинг КП ≥ <input id="f-rmin" type="number" min="0" max="10" step="0.1" style="width:70px"></label>
+      <button class="btn" id="f-reset">Сбросить</button>
+    </div>
+    <div class="row" style="margin-bottom:12px">
+      <button class="btn" id="export-results">Экспорт CSV</button>
+      <button class="btn" id="copy-ids">Копировать ID</button>
+      <span class="muted small" id="f-count"></span>
+    </div>
+    <div class="table-wrap"><table id="res-table"><thead></thead><tbody></tbody></table></div>
+    <div id="res-errors" class="hint err"></div>
+  </section>
+
+  <!-- ============ SITES ============ -->
+  <section id="tab-sites" class="hidden">
+    <div class="card">
+      <h2>Импорт фильмов, уже добавленных на наши сайты</h2>
+      <textarea id="imp-text"></textarea>
+      <div class="row" style="margin-top:10px">
+        <label>…или загрузить CSV-файл <input type="file" id="imp-file" accept=".csv,.tsv,.txt"></label>
+        <label class="inline"><input type="checkbox" id="imp-replace"> Заменить существующие строки сайтов из этого импорта</label>
+        <button class="btn primary" id="imp-run">Импортировать</button>
+      </div>
+      <div class="hint" id="imp-hint"></div>
+      <div id="imp-result" class="hint"></div>
+    </div>
+
+    <div class="card">
+      <h2>Добавить одну запись</h2>
+      <div class="row" id="add-row">
+        <label>Сайт* <input id="add-site" placeholder="example.com"></label>
+        <label>ID Кинопоиска* <input id="add-kp" type="number" style="width:120px"></label>
+        <label>Тип* <input id="add-type" placeholder="фильм / сериал" list="type-list" style="width:120px"></label>
+        <label id="add-e1-l"><span>Поле 1</span><input id="add-e1"></label>
+        <label id="add-e2-l"><span>Поле 2</span><input id="add-e2"></label>
+        <label id="add-e3-l"><span>Поле 3</span><input id="add-e3"></label>
+        <button class="btn primary" id="add-run">Добавить</button>
+      </div>
+      <datalist id="type-list"><option value="фильм"><option value="сериал"><option value="мультфильм"><option value="аниме"></datalist>
+    </div>
+
+    <div class="card">
+      <h2>Сайты</h2>
+      <div class="sites-head">
+        <input id="sites-q" placeholder="Поиск сайта" style="width:220px">
+        <span class="sum" id="sites-sum"></span>
+      </div>
+      <div class="sites-wrap"><table id="sites-table"><thead></thead><tbody></tbody></table></div>
+    </div>
+
+    <div class="card" id="entries-card">
+      <h2>Сохранённые записи</h2>
+      <div class="row" style="margin-bottom:10px">
+        <label>Сайт <select id="ent-site"><option value="">все</option></select></label>
+        <label>Поиск <input id="ent-q" placeholder="id / тип / доп. поля"></label>
+        <button class="btn" id="ent-export">Экспорт CSV</button>
+        <button class="btn danger" id="ent-del-site">Удалить все записи сайта</button>
+      </div>
+      <div class="table-wrap"><table id="ent-table"><thead></thead><tbody></tbody></table></div>
+      <div class="row" style="margin-top:10px">
+        <button class="btn" id="ent-prev">‹ Назад</button>
+        <span id="ent-page" class="muted"></span>
+        <button class="btn" id="ent-next">Далее ›</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ SETTINGS ============ -->
+  <section id="tab-settings" class="hidden">
+    <div class="card">
+      <h2>Доступ к API</h2>
+      <div class="grid2">
+        <label>Токен API Кинопоиска (kinopoiskapiunofficial.tech) <input id="s-kp_token" type="password" autocomplete="off"></label>
+        <label>Базовый URL API Кинопоиска <input id="s-kp_base_url"></label>
+        <label>Токен видеобазы (apivb) <input id="s-vb_token" type="password" autocomplete="off"></label>
+        <label>Базовый URL видеобазы <input id="s-vb_base_url"></label>
+      </div>
+      <div class="hint">Сохранённые токены показаны скрытыми. Чтобы оставить токен прежним, не меняйте поле.</div>
+    </div>
+    <div class="card">
+      <h2>Дополнительные поля записей сайтов</h2>
+      <div class="grid2">
+        <label>Название поля 1 <input id="s-extra1_label"></label>
+        <label>Название поля 2 <input id="s-extra2_label"></label>
+        <label>Название поля 3 <input id="s-extra3_label"></label>
+      </div>
+    </div>
+    <div class="card">
+      <h2>Поведение</h2>
+      <div class="grid2">
+        <label>Хранить ответы API в кэше (часов, 0 = выкл.) <input id="s-cache_hours" type="number" min="0" step="1"></label>
+        <label>Параллельных запросов к видеобазе <input id="s-concurrency" type="number" min="1" max="20"></label>
+      </div>
+    </div>
+    <div class="row">
+      <button class="btn primary" id="s-save">Сохранить</button>
+      <button class="btn" id="s-test">Сохранить и проверить подключение</button>
+      <button class="btn" id="s-clear-cache">Очистить кэш</button>
+    </div>
+    <div id="s-test-result" class="hint"></div>
+  </section>
+</main>
+<div id="toast"></div>
+
+<script>
+const $ = (s) => document.querySelector(s);
+const esc = (v) => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let SETTINGS = {}, RESULTS = [], RES_KIND = 'top', STATUS_FILTER = 'all', SORT = {key: 'rank', dir: 1};
+let ENT_OFFSET = 0; const ENT_LIMIT = 100;
+
+async function api(path, opts = {}) {
+  const r = await fetch(path, {headers: {'Content-Type': 'application/json'}, ...opts,
+    body: opts.body && typeof opts.body !== 'string' ? JSON.stringify(opts.body) : opts.body});
+  const ct = r.headers.get('content-type') || '';
+  const data = ct.includes('json') ? await r.json() : await r.text();
+  if (!r.ok) throw new Error((data && data.detail) || r.statusText);
+  return data;
+}
+function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('show'), 3000); }
+
+// ---------------- theme
+function setTheme(t) {
+  if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; else delete document.documentElement.dataset.theme;
+  document.querySelectorAll('#theme-seg button').forEach(b => b.classList.toggle('active', b.dataset.theme === (t || 'auto')));
+  try { localStorage.setItem('theme', t || 'auto'); } catch (e) {}
+}
+document.querySelectorAll('#theme-seg button').forEach(b => b.onclick = () => setTheme(b.dataset.theme));
+setTheme(document.documentElement.dataset.theme || 'auto');
+
+// ---------------- searchable dropdown: wraps a <select>, keeps it as the source of truth
+const COMBOS = [];
+function makeCombo(sel) {
+  const wrap = document.createElement('div');
+  wrap.className = 'combo';
+  sel.after(wrap); wrap.appendChild(sel); sel.classList.add('combo-native');
+  const inp = document.createElement('input');
+  inp.type = 'text'; inp.autocomplete = 'off'; inp.spellcheck = false;
+  const list = document.createElement('div');
+  list.className = 'combo-list hidden';
+  wrap.append(inp, list);
+  let items = [], active = -1;
+
+  const sync = () => {
+    const o = sel.selectedOptions[0];
+    inp.value = o && o.value ? o.text : '';
+    inp.placeholder = (sel.options[0] && sel.options[0].text) || '';
+  };
+  const hl = (text, q) => {
+    if (!q) return esc(text);
+    const i = text.toLowerCase().indexOf(q);
+    return i < 0 ? esc(text) : esc(text.slice(0, i)) + '<mark>' + esc(text.slice(i, i + q.length)) + '</mark>' + esc(text.slice(i + q.length));
+  };
+  const render = (q) => {
+    q = (q || '').trim().toLowerCase();
+    // starts-with matches first, then contains
+    const all = [...sel.options].filter(o => !q || o.text.toLowerCase().includes(q));
+    items = q ? all.filter(o => o.value && o.text.toLowerCase().startsWith(q)).concat(all.filter(o => !(o.value && o.text.toLowerCase().startsWith(q)) && o.value))
+              : all;
+    if (active >= items.length) active = items.length - 1;
+    list.innerHTML = items.map((o, i) => `<div class="combo-item${i === active ? ' active' : ''}${o.value === sel.value && o.value ? ' sel' : ''}" data-i="${i}">${hl(o.text, q)}</div>`).join('')
+      || '<div class="combo-empty">Ничего не найдено</div>';
+    const a = list.querySelector('.combo-item.active');
+    if (a) a.scrollIntoView({block: 'nearest'});
+  };
+  const open = () => { active = -1; render(''); list.classList.remove('hidden'); inp.select(); };
+  const close = () => {
+    list.classList.add('hidden');
+    if (!inp.value.trim() && sel.value) { sel.value = ''; sel.dispatchEvent(new Event('change')); }
+    sync();
+  };
+  const pick = (o) => {
+    const changed = sel.value !== o.value;
+    sel.value = o.value;
+    if (changed) sel.dispatchEvent(new Event('change'));
+    inp.value = o.value ? o.text : '';
+    list.classList.add('hidden');
+    inp.blur();
+  };
+
+  inp.addEventListener('focus', open);
+  inp.addEventListener('blur', close);
+  inp.addEventListener('input', () => { active = 0; render(inp.value); list.classList.remove('hidden'); });
+  inp.addEventListener('keydown', (e) => {
+    if (list.classList.contains('hidden') && (e.key === 'ArrowDown' || e.key === 'Enter')) { open(); e.preventDefault(); return; }
+    if (e.key === 'ArrowDown') { active = Math.min(items.length - 1, active + 1); render(inp.value === (sel.selectedOptions[0] || {}).text ? '' : inp.value); e.preventDefault(); }
+    else if (e.key === 'ArrowUp') { active = Math.max(0, active - 1); render(inp.value === (sel.selectedOptions[0] || {}).text ? '' : inp.value); e.preventDefault(); }
+    else if (e.key === 'Enter') { if (items[active]) pick(items[active]); e.preventDefault(); }
+    else if (e.key === 'Escape') { inp.blur(); }
+  });
+  // mousedown (not click) so the pick happens before the input loses focus
+  list.addEventListener('mousedown', (e) => {
+    e.preventDefault();
+    const el = e.target.closest('.combo-item');
+    if (el) pick(items[+el.dataset.i]);
+  });
+
+  sel._combo = {sync};
+  COMBOS.push(sel);
+  sync();
+}
+const syncCombos = () => COMBOS.forEach(s => s._combo.sync());
+['#fl-genre', '#fl-country', '#f-genre', '#f-country', '#f-site', '#ent-site', '#bf-site'].forEach(id => makeCombo($(id)));
+
+// ---------------- new-version detection: an open page keeps its old code until reloaded
+let PAGE_VERSION = null;
+async function checkVersion() {
+  try {
+    const v = (await api('/api/version')).version;
+    if (PAGE_VERSION === null) PAGE_VERSION = v;
+    else if (v !== PAGE_VERSION) $('#update-banner').classList.remove('hidden');
+  } catch (e) { /* server restarting: try again later */ }
+}
+checkVersion();
+setInterval(checkVersion, 60000);
+window.addEventListener('focus', checkVersion);
+
+// ---------------- Kinopoisk API usage
+async function loadQuota() {
+  const el = $('#kp-quota');
+  let q;
+  try { q = await api('/api/kp/quota'); } catch (e) { el.textContent = 'Запросы к API Кинопоиска: ' + e.message; return; }
+  const appPart = q.app_today_total
+    ? ` · из них через это приложение: <b title="${esc(q.app_today.map(r => r.label + ': ' + r.count).join('\n'))}">${q.app_today_total}</b>`
+    : '';
+  if (!q.official) {
+    el.innerHTML = `Запросы к API Кинопоиска: <span class="err">${esc(q.error || 'нет данных')}</span>${appPart}`;
+    return;
+  }
+  const o = q.official, lim = o.daily_limit > 0 ? o.daily_limit : 0;
+  const pct = lim ? Math.min(100, Math.round(o.daily_used / lim * 100)) : 0;
+  const left = lim ? Math.max(0, lim - o.daily_used) : null;
+  el.innerHTML = `<span>Запросов к API Кинопоиска за сегодня:</span>
+    <b>${o.daily_used}${lim ? ' / ' + lim : ''}</b>
+    ${lim ? `<div class="qbar ${pct >= 90 ? 'bad' : pct >= 70 ? 'warn' : ''}" title="${pct}%"><div style="width:${pct}%"></div></div><span>осталось ${left}</span>` : ''}
+    <span>· за всё время: ${o.total_used}${o.total_limit > 0 ? ' / ' + o.total_limit : ''}</span>${appPart}
+    <span class="tag">${esc({FREE: 'Бесплатный', EXTENDED: 'Расширенный', UNLIMITED: 'Безлимитный'}[o.account_type] || o.account_type || '')}</span>
+    <button id="kp-quota-refresh" title="Обновить">↻</button>`;
+  $('#kp-quota-refresh').onclick = loadQuota;
+}
+function updateCost() {
+  const n = MODE === 'premieres' ? 1 : Math.max(1, Math.min(+$('#top-pages').value || 1, MODE === 'filter' ? 20 : 50));
+  const word = n % 10 === 1 && n % 100 !== 11 ? 'запроса' : 'запросов';  // genitive after «до»
+  $('#top-cost').textContent = MODE === 'premieres'
+    ? `≈ 1 запрос к API Кинопоиска (из кэша — бесплатно)`
+    : `до ${n} ${word} к API Кинопоиска (страницы из кэша — бесплатно)`;
+}
+
+// ---------------- tabs
+document.querySelectorAll('nav button').forEach(b => b.onclick = () => showTab(b.dataset.tab));
+function showTab(tab) {
+  document.querySelectorAll('nav button').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
+  ['top', 'bulk', 'sites', 'settings'].forEach(t => $('#tab-' + t).classList.toggle('hidden', t !== tab));
+  $('#results').classList.toggle('hidden', !(tab === 'top' && RESULTS.length));
+  if (tab === 'sites') loadEntries();
+  if (tab === 'bulk') { loadBulkJobs(); if (BULK.open) loadBulkResults(); }
+  try { localStorage.setItem('tab', tab); } catch (e) {}
+}
+
+// ---------------- settings
+async function loadSettings() {
+  SETTINGS = await api('/api/settings');
+  for (const k of ['kp_token', 'kp_base_url', 'vb_token', 'vb_base_url', 'extra1_label', 'extra2_label', 'extra3_label', 'cache_hours', 'concurrency'])
+    $('#s-' + k).value = SETTINGS[k] ?? '';
+  [1, 2, 3].forEach(i => $(`#add-e${i}-l span`).textContent = SETTINGS[`extra${i}_label`] || `Поле ${i}`);
+  $('#imp-text').placeholder = `Одна строка на фильм: сайт;kinopoisk_id;тип[;${SETTINGS.extra1_label};${SETTINGS.extra2_label};${SETTINGS.extra3_label}]\nexample.com;326;фильм;https://example.com/film/326\nexample.com;464963;сериал\nother-site.net;435;фильм`;
+  $('#imp-hint').textContent = `Разделитель: ; , или табуляция (определяется автоматически). Строка заголовков пропускается. Необязательные столбцы 4–6: ${SETTINGS.extra1_label}, ${SETTINGS.extra2_label}, ${SETTINGS.extra3_label}. Повтор того же сайта и ID обновляет запись.`;
+  if (!SETTINGS.kp_token_set || !SETTINGS.vb_token_set) $('#top-status').innerHTML = '⚠️ Сначала укажите оба токена API в <a href="#" onclick="showTab(\'settings\');return false">настройках</a>.';
+}
+async function saveSettings() {
+  const body = {};
+  for (const k of ['kp_token', 'kp_base_url', 'vb_token', 'vb_base_url', 'extra1_label', 'extra2_label', 'extra3_label', 'cache_hours', 'concurrency'])
+    body[k] = $('#s-' + k).value;
+  await api('/api/settings', {method: 'PUT', body});
+  await loadSettings();
+  $('#top-status').textContent = '';
+  toast('Настройки сохранены');
+}
+$('#s-save').onclick = () => saveSettings().catch(e => toast(e.message));
+$('#s-test').onclick = async () => {
+  try {
+    await saveSettings();
+    $('#s-test-result').textContent = 'Проверяем…';
+    const r = await api('/api/settings/test', {method: 'POST'});
+    loadQuota();
+    $('#s-test-result').innerHTML = ['kp', 'vb'].map(k => `<div>${r[k].ok ? '✅' : '❌'} ${esc(r[k].message)}</div>`).join('');
+  } catch (e) { $('#s-test-result').textContent = e.message; }
+};
+$('#s-clear-cache').onclick = async () => { const r = await api('/api/cache/clear', {method: 'POST'}); toast(`Кэш очищен (${r.deleted})`); };
+
+// ---------------- sites list
+let SITES = [];
+async function loadSites() {
+  SITES = await api('/api/sites');
+  for (const sel of ['#f-site', '#ent-site', '#bf-site']) {
+    const el = $(sel), cur = el.value, first = el.options[0].outerHTML;
+    el.innerHTML = first + SITES.map(s => `<option value="${esc(s.site)}">${esc(s.site)} (${s.count})</option>`).join('');
+    el.value = cur;
+  }
+  syncCombos();
+  renderSitesTable();
+  renderBulkSites();
+}
+let SITES_SORT = {key: 'site', dir: 1};
+function renderSitesTable() {
+  const q = $('#sites-q').value.trim().toLowerCase();
+  const total = SITES.reduce((a, s) => a + s.count, 0);
+  $('#sites-sum').textContent = SITES.length
+    ? `Сайтов: ${SITES.length} · записей: ${total}` + (q ? ` · найдено: ${SITES.filter(s => s.site.includes(q)).length}` : '')
+    : '';
+  const rows = SITES.filter(s => !q || s.site.includes(q))
+    .sort((a, b) => (SITES_SORT.key === 'count' ? a.count - b.count : a.site.localeCompare(b.site)) * SITES_SORT.dir);
+  const arrow = (k) => SITES_SORT.key === k ? (SITES_SORT.dir > 0 ? ' ▲' : ' ▼') : '';
+  $('#sites-table thead').innerHTML = `<tr><th data-k="site">Сайт${arrow('site')}</th><th class="num" data-k="count">Записей${arrow('count')}</th><th></th></tr>`;
+  document.querySelectorAll('#sites-table th[data-k]').forEach(th => th.onclick = () => {
+    const k = th.dataset.k; SITES_SORT = {key: k, dir: SITES_SORT.key === k ? -SITES_SORT.dir : (k === 'count' ? -1 : 1)}; renderSitesTable();
+  });
+  const cur = $('#ent-site').value;
+  $('#sites-table tbody').innerHTML = !SITES.length
+    ? '<tr><td colspan="3" class="muted">Записей пока нет. Импортируйте их выше.</td></tr>'
+    : rows.map(s => `<tr class="site-row${s.site === cur ? ' sel' : ''}" data-site="${esc(s.site)}" title="Показать записи сайта">
+        <td>${esc(s.site)}</td><td class="num">${s.count}</td>
+        <td><button class="btn danger small" data-del-site="${esc(s.site)}" title="Удалить все записи сайта">✕</button></td></tr>`).join('')
+      || '<tr><td colspan="3" class="muted">Ничего не найдено.</td></tr>';
+  document.querySelectorAll('#sites-table tr.site-row').forEach(tr => tr.onclick = (e) => {
+    if (e.target.closest('[data-del-site]')) return;
+    const site = tr.dataset.site;
+    $('#ent-site').value = $('#ent-site').value === site ? '' : site;  // click again = show all
+    syncCombos(); ENT_OFFSET = 0; loadEntries();
+    $('#entries-card').scrollIntoView({behavior: 'smooth', block: 'start'});
+  });
+  document.querySelectorAll('[data-del-site]').forEach(b => b.onclick = () => deleteSite(b.dataset.delSite));
+}
+async function deleteSite(site) {
+  const n = (SITES.find(s => s.site === site) || {}).count || 0;
+  if (!confirm(`Удалить ВСЕ записи сайта ${site} (${n})?`)) return;
+  const r = await api('/api/sites/' + encodeURIComponent(site), {method: 'DELETE'});
+  toast(`Удалено: ${r.deleted}`);
+  if ($('#ent-site').value === site) $('#ent-site').value = '';
+  ENT_OFFSET = 0; loadEntries();
+}
+$('#sites-q').oninput = renderSitesTable;
+
+// ---------------- jobs
+async function runJob(kind, startPath, body) {
+  const btn = $(`#${kind}-run`), status = $(`#${kind}-status`), prog = $(`#${kind}-progress`);
+  btn.disabled = true; prog.classList.remove('hidden'); status.textContent = 'Запуск…';
+  try {
+    const {id} = await api(startPath, {method: 'POST', body});
+    while (true) {
+      await new Promise(r => setTimeout(r, 800));
+      const j = await api('/api/jobs/' + id);
+      const pct = j.total ? Math.round(j.done / j.total * 100) : 0;
+      prog.firstElementChild.style.width = pct + '%';
+      status.textContent = `${j.stage}: ${j.done}/${j.total}`;
+      if (j.status === 'error') throw new Error(j.errors[0]);
+      if (j.status === 'done') {
+        RESULTS = j.items; RES_KIND = kind; STATUS_FILTER = 'all'; fillResultFilters();
+        status.textContent = `Готово: проверено фильмов: ${j.items.length}.` + (j.errors.length ? ` Ошибок проверки: ${j.errors.length}, подробности ниже.` : '');
+        $('#res-errors').textContent = j.errors.join('\n');
+        // place results under the active tab
+        $(`#tab-${kind}`).after($('#results'));
+        $('#results').classList.remove('hidden');
+        renderResults();
+        break;
+      }
+    }
+  } catch (e) { status.innerHTML = `<span class="err">${esc(e.message)}</span>`; }
+  finally { btn.disabled = false; setTimeout(() => prog.classList.add('hidden'), 600); if (kind === 'top') loadQuota(); }
+}
+let MODE = 'collection';
+function setMode(m) {
+  MODE = m;
+  document.querySelectorAll('#top-mode button').forEach(b => b.classList.toggle('active', b.dataset.mode === m));
+  document.querySelectorAll('#tab-top .mode-collection, #tab-top .mode-filter, #tab-top .mode-premieres')
+    .forEach(el => el.classList.toggle('hidden', !el.classList.contains('mode-' + m)));
+  $('#top-pages').max = m === 'filter' ? 20 : 50;
+  if (m === 'filter') loadKpFilters();
+  updateCost();
+  try { localStorage.setItem('mode', m); } catch (e) {}
+}
+document.querySelectorAll('#top-mode button').forEach(b => b.onclick = () => setMode(b.dataset.mode));
+let KP_FILTERS_LOADED = false;
+async function loadKpFilters() {
+  if (KP_FILTERS_LOADED) return;
+  try {
+    const f = await api('/api/kp/filters');
+    $('#fl-genre').innerHTML = '<option value="">любой — начните вводить</option>' + f.genres.map(g => `<option value="${g.id}">${esc(g.genre)}</option>`).join('');
+    $('#fl-country').innerHTML = '<option value="">любая — начните вводить</option>' + f.countries.map(c => `<option value="${c.id}">${esc(c.country)}</option>`).join('');
+    KP_FILTERS_LOADED = true;
+    syncCombos();
+    loadQuota();
+  } catch (e) { toast('Не удалось загрузить жанры и страны: ' + e.message); }
+}
+const numOrNull = (sel) => { const v = $(sel).value.trim(); return v === '' ? null : +v; };
+$('#top-run').onclick = () => {
+  const body = {mode: MODE, pages: +$('#top-pages').value || 1, refresh: $('#top-refresh').checked};
+  if (MODE === 'collection') body.collection = $('#top-collection').value;
+  if (MODE === 'filter') Object.assign(body, {
+    type: $('#fl-type').value, order: $('#fl-order').value, genre: numOrNull('#fl-genre'), country: numOrNull('#fl-country'),
+    rating_from: numOrNull('#fl-rfrom'), rating_to: numOrNull('#fl-rto'), year_from: numOrNull('#fl-yfrom'), year_to: numOrNull('#fl-yto'),
+    keyword: $('#fl-keyword').value.trim() || null});
+  if (MODE === 'premieres') Object.assign(body, {year: numOrNull('#pr-year'), month: $('#pr-month').value});
+  runJob('top', '/api/jobs/top', body);
+};
+
+// ---------------- results
+function statusOf(it) {
+  const site = $('#f-site').value;
+  const onSites = site ? it.sites.filter(s => s.site === site) : it.sites;
+  if (it.vb_error) return 'error';
+  if (!it.vb || !it.vb.in_db) return onSites.length ? 'broken' : 'nodb';
+  return onSites.length ? 'added' : 'gap';
+}
+const STATUS = {
+  gap:    {label: 'Есть в базе, нет на сайте', cls: 'b-ok',   hint: 'Эти стоит добавить'},
+  added:  {label: 'Уже добавлен',              cls: 'b-mute', hint: ''},
+  nodb:   {label: 'Нет в базе',                cls: 'b-warn', hint: ''},
+  broken: {label: 'На сайте, но нет в базе',   cls: 'b-bad',  hint: 'Возможно, плеер не работает'},
+  error:  {label: 'Ошибка проверки',           cls: 'b-bad',  hint: ''},
+};
+const TYPE_LABEL = {FILM: 'Фильм', TV_SERIES: 'Сериал', MINI_SERIES: 'Мини-сериал', TV_SHOW: 'ТВ-шоу', VIDEO: 'Видео'};
+const plural = (n, one, few, many) => { const m10 = n % 10, m100 = n % 100; return m10 === 1 && m100 !== 11 ? one : m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14) ? few : many; };
+function fillResultFilters() {
+  const uniq = (f) => [...new Set(RESULTS.flatMap(f).filter(Boolean))].sort((a, b) => String(a).localeCompare(String(b), 'ru'));
+  const fill = (sel, vals, label = (v) => v) => {
+    const el = $(sel), cur = el.value;
+    el.innerHTML = `<option value="">${sel === '#f-country' ? 'любая' : 'любой'}</option>` + vals.map(v => `<option value="${esc(v)}">${esc(label(v))}</option>`).join('');
+    el.value = vals.includes(cur) ? cur : '';
+  };
+  fill('#f-type', uniq(it => [it.kp_type]), v => TYPE_LABEL[v] || v);
+  fill('#f-genre', uniq(it => it.genres || []));
+  fill('#f-country', uniq(it => it.countries || []));
+  syncCombos();
+}
+function passesFilters(it) {
+  const t = $('#f-type').value, g = $('#f-genre').value, c = $('#f-country').value;
+  const yf = +$('#f-yfrom').value || 0, yt = +$('#f-yto').value || 0, rmin = +$('#f-rmin').value || 0;
+  if (t && it.kp_type !== t) return false;
+  if (g && !(it.genres || []).includes(g)) return false;
+  if (c && !(it.countries || []).includes(c)) return false;
+  if (yf && !(+it.year >= yf)) return false;
+  if (yt && !(+it.year <= yt)) return false;
+  if (rmin && !(+it.rating_kp >= rmin)) return false;
+  return true;
+}
+function renderResults() {
+  const q = $('#f-q').value.trim().toLowerCase();
+  const base = RESULTS.filter(passesFilters);
+  const counts = {all: base.length};
+  base.forEach(it => { it._st = statusOf(it); counts[it._st] = (counts[it._st] || 0) + 1; });
+  $('#stats').innerHTML = [['all', 'Все', '']].concat(Object.entries(STATUS).map(([k, v]) => [k, v.label, v.hint]))
+    .filter(([k]) => k === 'all' || counts[k])
+    .map(([k, l, h]) => `<div class="stat ${STATUS_FILTER === k ? 'sel' : ''}" data-st="${k}" title="${esc(h)}"><b>${counts[k] || 0}</b>${esc(l)}</div>`).join('');
+  document.querySelectorAll('#stats .stat').forEach(el => el.onclick = () => { STATUS_FILTER = el.dataset.st; renderResults(); });
+
+  let rows = base.filter(it => (STATUS_FILTER === 'all' || it._st === STATUS_FILTER) &&
+    (!q || String(it.kinopoisk_id).includes(q) || (it.name || '').toLowerCase().includes(q) || (it.name_orig || '').toLowerCase().includes(q)));
+  const val = (it, k) => ({rank: it.rank, name: it.name || '', year: +it.year || 0, rating: +it.rating_kp || 0,
+    db: it.vb ? it.vb.videos : -1, sites: it.sites.length, status: it._st}[k]);
+  rows.sort((a, b) => { const x = val(a, SORT.key), y = val(b, SORT.key); return (x > y ? 1 : x < y ? -1 : 0) * SORT.dir; });
+
+  const top = RES_KIND === 'top';
+  const cols = [['rank', '#', 'num'], ['', ''], ['name', 'Фильм'], ['year', 'Год', 'num']]
+    .concat(top ? [['rating', 'КП / IMDb', 'num'], ['', 'Тип']] : [])
+    .concat([['db', 'Видеобаза'], ['sites', 'Наши сайты'], ['status', 'Статус']]);
+  $('#res-table thead').innerHTML = '<tr>' + cols.map(([k, l, c]) => `<th class="${c || ''}" data-k="${k}">${l}${SORT.key === k && k ? (SORT.dir > 0 ? ' ▲' : ' ▼') : ''}</th>`).join('') + '</tr>';
+  document.querySelectorAll('#res-table th').forEach(th => th.onclick = () => { const k = th.dataset.k; if (!k) return; SORT = {key: k, dir: SORT.key === k ? -SORT.dir : 1}; renderResults(); });
+
+  $('#res-table tbody').innerHTML = rows.map(it => {
+    const vb = it.vb;
+    const dbCell = it.vb_error ? `<span class="badge b-bad" title="${esc(it.vb_error)}">ошибка</span>`
+      : !vb || !vb.in_db ? '<span class="muted">—</span>'
+      : `<div class="small"><b>${vb.videos}</b> ${plural(vb.videos, 'перевод', 'перевода', 'переводов')}${vb.qualities.length ? ' · ' + esc(vb.qualities.join(', ')) : ''}</div>
+         <div class="small muted" title="${esc(vb.translators.join(', '))}">${esc(vb.translators.slice(0, 3).join(', '))}${vb.translators.length > 3 ? '…' : ''}</div>
+         ${vb.blocked.length ? `<div class="small" style="color:var(--warn)">гео-блок: ${esc(vb.blocked.join(', '))}</div>` : ''}`;
+    const st = STATUS[it._st];
+    return `<tr>
+      <td class="num muted">${it.rank}</td>
+      <td>${it.poster ? `<img class="poster" loading="lazy" src="${esc(it.poster)}">` : ''}</td>
+      <td><a href="https://www.kinopoisk.ru/film/${it.kinopoisk_id}/" target="_blank" rel="noopener">${esc(it.name || '(без названия)')}</a>
+          <div class="small muted">${it.name_orig && it.name_orig !== it.name ? esc(it.name_orig) + ' · ' : ''}id ${it.kinopoisk_id}${it.genres ? ' · ' + esc(it.genres.slice(0, 3).join(', ')) : ''}${it.countries && it.countries.length ? ' · ' + esc(it.countries.slice(0, 2).join(', ')) : ''}${it.premiere_ru ? ' · премьера ' + esc(it.premiere_ru) : ''}</div></td>
+      <td class="num">${esc(it.year || '')}</td>
+      ${top ? `<td class="num">${it.rating_kp ?? '—'} <span class="muted">/ ${it.rating_imdb ?? '—'}</span></td><td class="small">${esc(TYPE_LABEL[it.kp_type] || it.kp_type || '')}</td>` : ''}
+      <td>${dbCell}</td>
+      <td><div class="chips">${it.sites.map(s => `<span class="badge b-mute" title="${esc(s.type)}">${esc(s.site)}</span>`).join('') || '<span class="muted">—</span>'}</div></td>
+      <td><span class="badge ${st.cls}">${st.label}</span></td>
+    </tr>`;
+  }).join('') || `<tr><td colspan="${cols.length}" class="muted">Ничего не найдено.</td></tr>`;
+  $('#results')._rows = rows;
+  $('#f-count').textContent = `Показано ${rows.length} из ${RESULTS.length}`;
+}
+$('#f-site').onchange = renderResults;
+$('#f-q').oninput = renderResults;
+['#f-type', '#f-genre', '#f-country'].forEach(s => $(s).onchange = renderResults);
+['#f-yfrom', '#f-yto', '#f-rmin'].forEach(s => $(s).oninput = renderResults);
+$('#f-reset').onclick = () => {
+  ['#f-q', '#f-type', '#f-genre', '#f-country', '#f-yfrom', '#f-yto', '#f-rmin', '#f-site'].forEach(s => $(s).value = '');
+  STATUS_FILTER = 'all'; syncCombos(); renderResults();
+};
+$('#copy-ids').onclick = async () => {
+  const ids = ($('#results')._rows || []).map(r => r.kinopoisk_id).join('\n');
+  try { await navigator.clipboard.writeText(ids); toast('ID скопированы'); } catch (e) { toast('Буфер обмена недоступен'); }
+};
+$('#export-results').onclick = () => {
+  const rows = $('#results')._rows || [];
+  const head = ['№', 'kinopoisk_id', 'Название', 'Оригинальное название', 'Год', 'Рейтинг КП', 'Рейтинг IMDb', 'Тип', 'Жанры', 'Страны', 'Премьера',
+    'В базе', 'Переводов', 'Качество', 'Переводы', 'Гео-блок', 'Наши сайты', 'Статус'];
+  const lines = [head].concat(rows.map(it => [it.rank, it.kinopoisk_id, it.name, it.name_orig, it.year, it.rating_kp, it.rating_imdb, TYPE_LABEL[it.kp_type] || it.kp_type,
+    (it.genres || []).join(', '), (it.countries || []).join(', '), it.premiere_ru || '',
+    it.vb ? (it.vb.in_db ? 1 : 0) : '', it.vb ? it.vb.videos : '', it.vb ? it.vb.qualities.join(', ') : '', it.vb ? it.vb.translators.join(', ') : '',
+    it.vb ? it.vb.blocked.join(', ') : '', it.sites.map(s => s.site).join(', '), STATUS[it._st].label]));
+  const csv = '﻿' + lines.map(r => r.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(';')).join('\n');
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([csv], {type: 'text/csv'}));
+  a.download = `kp-check-${new Date().toISOString().slice(0, 10)}.csv`; a.click();
+};
+
+// ---------------- bulk check: persistent background jobs on the server
+const BULK = {jobs: [], open: null, status: '', offset: 0, limit: 100, timer: null, lastResultsAt: 0};
+const JOB_STATUS = {
+  running: ['Идёт', 'b-ok'], paused: ['Пауза', 'b-warn'], done: ['Готово', 'b-mute'],
+  cancelled: ['Отменена', 'b-mute'], error: ['Ошибка', 'b-bad'],
+};
+const BSTATUS = Object.assign({}, STATUS, {pending: {label: 'Ожидает', cls: 'b-mute', hint: 'Ещё не проверен'}});
+const fmtNum = (n) => (n ?? 0).toLocaleString('ru-RU');
+const fmtDur = (sec) => {
+  if (sec == null) return '';
+  if (sec < 60) return `${sec} с`;
+  const m = Math.round(sec / 60); if (m < 60) return `${m} мин`;
+  const h = Math.floor(m / 60); return `${h} ч ${m % 60} мин`;
+};
+const fmtTime = (ts) => new Date(ts * 1000).toLocaleString('ru-RU', {day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit'});
+
+async function loadBulkJobs() {
+  try { BULK.jobs = await api('/api/bulk'); } catch (e) { return; }
+  const tb = $('#bulk-jobs tbody');
+  tb.innerHTML = BULK.jobs.map(j => {
+    const pct = j.total ? Math.floor(j.done / j.total * 100) : 0;
+    const [label, cls] = j.queued ? ['В очереди', 'b-mute'] : (JOB_STATUS[j.status] || [j.status, 'b-mute']);
+    const btn = (act, text, extra = '') => `<button class="btn small ${extra}" data-act="${act}" data-id="${j.id}">${text}</button>`;
+    const acts = [btn('open', BULK.open === j.id ? 'Открыта' : 'Открыть', BULK.open === j.id ? 'primary' : '')];
+    if (j.status === 'running') acts.push(btn('pause', 'Пауза'));
+    if (['paused', 'error', 'cancelled'].includes(j.status) && j.done < j.total) acts.push(btn('resume', 'Продолжить'));
+    if (j.errors > 0 && j.status !== 'running') acts.push(btn('retry-errors', `Повторить ошибки (${fmtNum(j.errors)})`));
+    if (['running', 'paused'].includes(j.status)) acts.push(btn('cancel', 'Отменить'));
+    acts.push(btn('delete', '✕', 'danger'));
+    return `<tr${BULK.open === j.id ? ' style="background:var(--mute-bg)"' : ''}>
+      <td class="small">${fmtTime(j.created_at)}</td>
+      <td>${esc(j.source)}</td>
+      <td style="min-width:180px"><div class="small">${fmtNum(j.done)} / ${fmtNum(j.total)} · ${pct}%</div>
+        <div class="progress" style="margin-top:4px"><div style="width:${pct}%"></div></div>
+        <div class="small muted">в базе: ${fmtNum(j.in_db)}${j.errors ? ` · ошибок: ${fmtNum(j.errors)}` : ''}</div></td>
+      <td class="small">${j.speed ? `${j.speed}/с` : ''}${j.eta_seconds ? `<div class="muted">осталось ≈ ${fmtDur(j.eta_seconds)}</div>` : ''}</td>
+      <td><span class="badge ${cls}">${label}</span>${j.message ? `<div class="small err" style="max-width:260px">${esc(j.message)}</div>` : ''}</td>
+      <td><div class="row" style="gap:6px;flex-wrap:nowrap">${acts.join('')}</div></td>
+    </tr>`;
+  }).join('') || '<tr><td colspan="6" class="muted">Проверок пока нет.</td></tr>';
+  tb.querySelectorAll('[data-act]').forEach(b => b.onclick = () => bulkAction(b.dataset.act, b.dataset.id));
+  // keep the open job's results fresh while it runs (not more often than every 10 s)
+  const open = BULK.jobs.find(j => j.id === BULK.open);
+  if (open && open.status === 'running' && Date.now() - BULK.lastResultsAt > 10000) loadBulkResults();
+  if (open) $('#br-title').textContent = `Результаты: ${open.source}`;
+  scheduleBulkPoll();
+}
+function scheduleBulkPoll() {
+  clearTimeout(BULK.timer);
+  if ($('#tab-bulk').classList.contains('hidden')) return;  // poll only while the tab is visible
+  const running = BULK.jobs.some(j => j.status === 'running');
+  BULK.timer = setTimeout(loadBulkJobs, running ? 2000 : 15000);
+}
+async function bulkAction(act, id) {
+  try {
+    if (act === 'open') { openBulkJob(id); return; }
+    if (act === 'delete') {
+      const j = BULK.jobs.find(x => x.id === id);
+      if (!confirm(`Удалить проверку «${j ? j.source : id}» и её результаты?`)) return;
+      await api('/api/bulk/' + id, {method: 'DELETE'});
+      if (BULK.open === id) { BULK.open = null; $('#bulk-results').classList.add('hidden'); }
+    } else if (act === 'cancel') {
+      if (!confirm('Отменить проверку? Уже проверенные фильмы останутся в результатах.')) return;
+      await api(`/api/bulk/${id}/cancel`, {method: 'POST'});
+    } else {
+      await api(`/api/bulk/${id}/${act}`, {method: 'POST'});
+    }
+    loadBulkJobs();
+  } catch (e) { toast(e.message); }
+}
+function openBulkJob(id) {
+  BULK.open = id; BULK.status = ''; BULK.offset = 0;
+  try { localStorage.setItem('bulkOpen', id); } catch (e) {}
+  $('#bulk-results').classList.remove('hidden');
+  loadBulkJobs(); loadBulkResults();
+  $('#bulk-results').scrollIntoView({behavior: 'smooth', block: 'start'});
+}
+function bulkFilterParams() {
+  return new URLSearchParams({site: $('#bf-site').value, status: BULK.status, q: $('#br-q').value.trim()});
+}
+async function loadBulkResults() {
+  if (!BULK.open) return;
+  BULK.lastResultsAt = Date.now();
+  const p = bulkFilterParams(); p.set('offset', BULK.offset); p.set('limit', BULK.limit);
+  let r;
+  try { r = await api(`/api/bulk/${BULK.open}/items?` + p); }
+  catch (e) {
+    if (/не найдена/.test(e.message)) { BULK.open = null; $('#bulk-results').classList.add('hidden'); try { localStorage.removeItem('bulkOpen'); } catch (_) {} }
+    else toast(e.message);
+    return;
+  }
+  const all = Object.values(r.counts).reduce((a, b) => a + b, 0);
+  $('#br-stats').innerHTML = [['', 'Все', '']].concat(Object.entries(BSTATUS).map(([k, v]) => [k, v.label, v.hint]))
+    .filter(([k]) => k === '' || r.counts[k])
+    .map(([k, l, h]) => `<div class="stat ${BULK.status === k ? 'sel' : ''}" data-st="${k}" title="${esc(h)}"><b>${fmtNum(k ? r.counts[k] : all)}</b>${esc(l)}</div>`).join('');
+  document.querySelectorAll('#br-stats .stat').forEach(el => el.onclick = () => { BULK.status = el.dataset.st; BULK.offset = 0; loadBulkResults(); });
+
+  $('#br-table thead').innerHTML = '<tr><th class="num">#</th><th>Фильм</th><th class="num">Год</th><th>Видеобаза</th><th>Наши сайты</th><th>Статус</th></tr>';
+  $('#br-table tbody').innerHTML = r.items.map(it => {
+    const vb = it.vb;
+    const dbCell = it.st === 'error' ? `<span class="badge b-bad" title="${esc(it.error || '')}">ошибка</span>`
+      : !vb ? '<span class="muted">…</span>'
+      : !vb.in_db ? '<span class="muted">—</span>'
+      : `<div class="small"><b>${vb.videos}</b> ${plural(vb.videos, 'перевод', 'перевода', 'переводов')}${vb.qualities.length ? ' · ' + esc(vb.qualities.join(', ')) : ''}</div>
+         <div class="small muted" title="${esc(vb.translators.join(', '))}">${esc(vb.translators.slice(0, 3).join(', '))}${vb.translators.length > 3 ? '…' : ''}</div>
+         ${vb.blocked.length ? `<div class="small" style="color:var(--warn)">гео-блок: ${esc(vb.blocked.join(', '))}</div>` : ''}`;
+    const st = BSTATUS[it.st] || {label: it.st, cls: 'b-mute'};
+    return `<tr>
+      <td class="num muted">${it.seq}</td>
+      <td><a href="https://www.kinopoisk.ru/film/${it.kinopoisk_id}/" target="_blank" rel="noopener">${esc(it.name || '(без названия)')}</a>
+        <div class="small muted">${it.name_orig && it.name_orig !== it.name ? esc(it.name_orig) + ' · ' : ''}id ${it.kinopoisk_id}${it.genres.length ? ' · ' + esc(it.genres.slice(0, 3).join(', ')) : ''}${it.countries.length ? ' · ' + esc(it.countries.slice(0, 2).join(', ')) : ''}${it.rating_kp ? ' · КП ' + it.rating_kp : ''}</div></td>
+      <td class="num">${esc(it.year || '')}</td>
+      <td>${dbCell}</td>
+      <td><div class="chips">${it.sites.map(s => `<span class="badge b-mute" title="${esc(s.type)}">${esc(s.site)}</span>`).join('') || '<span class="muted">—</span>'}</div></td>
+      <td><span class="badge ${st.cls}">${st.label}</span></td>
+    </tr>`;
+  }).join('') || '<tr><td colspan="6" class="muted">Ничего не найдено.</td></tr>';
+  $('#br-count').textContent = `Найдено: ${fmtNum(r.total)}`;
+  $('#br-page').textContent = r.total ? `${fmtNum(BULK.offset + 1)}–${fmtNum(Math.min(BULK.offset + BULK.limit, r.total))} из ${fmtNum(r.total)}` : '';
+  $('#br-prev').disabled = BULK.offset === 0;
+  $('#br-next').disabled = BULK.offset + BULK.limit >= r.total;
+}
+$('#bulk-run').onclick = async () => {
+  const btn = $('#bulk-run'); btn.disabled = true; $('#bulk-status').textContent = 'Создаём проверку…';
+  try {
+    const j = await api('/api/bulk', {method: 'POST', body: {text: $('#bulk-text').value, sites: [...BS.selected], refresh: $('#bulk-refresh').checked}});
+    $('#bulk-status').textContent = `Проверка запущена: ${fmtNum(j.total)} фильмов.`;
+    $('#bulk-text').value = ''; BS.selected.clear(); renderBulkSites();
+    openBulkJob(j.id);
+  } catch (e) { $('#bulk-status').innerHTML = `<span class="err">${esc(e.message)}</span>`; }
+  finally { btn.disabled = false; }
+};
+$('#bf-site').onchange = () => { BULK.offset = 0; loadBulkResults(); };
+let brTimer; $('#br-q').oninput = () => { clearTimeout(brTimer); brTimer = setTimeout(() => { BULK.offset = 0; loadBulkResults(); }, 350); };
+$('#br-prev').onclick = () => { BULK.offset = Math.max(0, BULK.offset - BULK.limit); loadBulkResults(); };
+$('#br-next').onclick = () => { BULK.offset += BULK.limit; loadBulkResults(); };
+$('#br-reload').onclick = () => { loadBulkJobs(); loadBulkResults(); };
+$('#br-export').onclick = () => { if (BULK.open) location.href = `/api/bulk/${BULK.open}/export.csv?` + bulkFilterParams(); };
+$('#br-copy').onclick = async () => {
+  if (!BULK.open) return;
+  try {
+    const t = await (await fetch(`/api/bulk/${BULK.open}/ids.txt?` + bulkFilterParams())).text();
+    await navigator.clipboard.writeText(t);
+    toast(`Скопировано ID: ${fmtNum(t ? t.split('\n').length : 0)}`);
+  } catch (e) { toast('Буфер обмена недоступен'); }
+};
+
+// ---------------- multi-select of sites for the bulk check source
+const BS = {selected: new Set(), previewTimer: null};
+function renderBulkSites() {
+  // drop selections of sites that no longer exist
+  const names = new Set(SITES.map(s => s.site));
+  [...BS.selected].forEach(x => { if (!names.has(x)) BS.selected.delete(x); });
+  const q = $('#bs-q').value.trim().toLowerCase();
+  const shown = SITES.filter(s => !q || s.site.includes(q));
+  $('#bs-list').innerHTML = shown.map(s => `<label class="msel-item"><input type="checkbox" value="${esc(s.site)}"${BS.selected.has(s.site) ? ' checked' : ''}>
+      <span>${esc(s.site)}</span><span class="cnt">${fmtNum(s.count)}</span></label>`).join('')
+    || `<span class="muted small">${SITES.length ? 'Ничего не найдено.' : 'Сайтов пока нет. Добавьте их на вкладке «Наши сайты».'}</span>`;
+  $('#bs-list').querySelectorAll('input').forEach(cb => cb.onchange = () => {
+    cb.checked ? BS.selected.add(cb.value) : BS.selected.delete(cb.value);
+    updateBulkSitesSummary();
+  });
+  $('#bs-all').textContent = q ? `Выбрать найденные (${shown.length})` : 'Выбрать все';
+  $('#bs-all').disabled = !shown.length;
+  updateBulkSitesSummary();
+}
+function updateBulkSitesSummary() {
+  const n = BS.selected.size;
+  $('#bs-none').disabled = !n;
+  if (!n) { $('#bs-sum').textContent = SITES.length ? 'Сайты не выбраны.' : ''; return; }
+  const rows = SITES.filter(s => BS.selected.has(s.site)).reduce((a, s) => a + s.count, 0);
+  $('#bs-sum').innerHTML = `Выбрано: <b>${n}</b> ${plural(n, 'сайт', 'сайта', 'сайтов')} · записей: ${fmtNum(rows)} · уникальных фильмов: <b id="bs-unique">…</b>`;
+  // a film on several selected sites is checked once: ask the server for the real number
+  clearTimeout(BS.previewTimer);
+  BS.previewTimer = setTimeout(async () => {
+    try {
+      const r = await api('/api/bulk/preview', {method: 'POST', body: {sites: [...BS.selected]}});
+      const el = $('#bs-unique'); if (!el) return;
+      el.textContent = fmtNum(r.films);
+      el.title = r.films < r.rows ? `${fmtNum(r.rows - r.films)} повторяющихся фильмов будут проверены один раз` : '';
+    } catch (e) {}
+  }, 250);
+}
+$('#bs-q').oninput = renderBulkSites;
+$('#bs-all').onclick = () => {
+  const q = $('#bs-q').value.trim().toLowerCase();
+  SITES.filter(s => !q || s.site.includes(q)).forEach(s => BS.selected.add(s.site));
+  renderBulkSites();
+};
+$('#bs-none').onclick = () => { BS.selected.clear(); renderBulkSites(); };
+
+// ---------------- entries
+async function loadEntries() {
+  await loadSites();
+  const p = new URLSearchParams({site: $('#ent-site').value, q: $('#ent-q').value, limit: ENT_LIMIT, offset: ENT_OFFSET});
+  const r = await api('/api/entries?' + p);
+  const L = [1, 2, 3].map(i => SETTINGS[`extra${i}_label`] || `Поле ${i}`);
+  $('#ent-table thead').innerHTML = `<tr><th>Сайт</th><th>ID Кинопоиска</th><th>Тип</th><th>${esc(L[0])}</th><th>${esc(L[1])}</th><th>${esc(L[2])}</th><th></th></tr>`;
+  const cell = (v) => /^https?:\/\//.test(v || '') ? `<a href="${esc(v)}" target="_blank" rel="noopener">${esc(v)}</a>` : esc(v || '');
+  $('#ent-table tbody').innerHTML = r.items.map(e => `<tr>
+    <td>${esc(e.site)}</td><td><a href="https://www.kinopoisk.ru/film/${e.kinopoisk_id}/" target="_blank" rel="noopener">${e.kinopoisk_id}</a></td>
+    <td>${esc(e.type)}</td><td class="small">${cell(e.extra1)}</td><td class="small">${cell(e.extra2)}</td><td class="small">${cell(e.extra3)}</td>
+    <td><button class="btn danger small" data-del="${e.id}">✕</button></td></tr>`).join('') || '<tr><td colspan="7" class="muted">Записей нет.</td></tr>';
+  document.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => { await api('/api/entries/' + b.dataset.del, {method: 'DELETE'}); loadEntries(); });
+  $('#ent-page').textContent = r.total ? `${ENT_OFFSET + 1}–${Math.min(ENT_OFFSET + ENT_LIMIT, r.total)} из ${r.total}` : '';
+  $('#ent-prev').disabled = ENT_OFFSET === 0;
+  $('#ent-next').disabled = ENT_OFFSET + ENT_LIMIT >= r.total;
+}
+$('#ent-site').onchange = () => { ENT_OFFSET = 0; loadEntries(); };
+let qTimer; $('#ent-q').oninput = () => { clearTimeout(qTimer); qTimer = setTimeout(() => { ENT_OFFSET = 0; loadEntries(); }, 300); };
+$('#ent-prev').onclick = () => { ENT_OFFSET = Math.max(0, ENT_OFFSET - ENT_LIMIT); loadEntries(); };
+$('#ent-next').onclick = () => { ENT_OFFSET += ENT_LIMIT; loadEntries(); };
+$('#ent-export').onclick = () => { location.href = '/api/entries/export.csv?site=' + encodeURIComponent($('#ent-site').value); };
+$('#ent-del-site').onclick = async () => {
+  const s = $('#ent-site').value;
+  if (!s) return toast('Сначала выберите сайт');
+  return deleteSite(s);
+};
+$('#imp-file').onchange = (e) => { const f = e.target.files[0]; if (!f) return; const rd = new FileReader(); rd.onload = () => $('#imp-text').value = rd.result; rd.readAsText(f); };
+$('#imp-run').onclick = async () => {
+  try {
+    if ($('#imp-replace').checked && !confirm('Существующие строки сайтов из этого импорта будут сначала удалены. Продолжить?')) return;
+    const r = await api('/api/entries/import', {method: 'POST', body: {text: $('#imp-text').value, replace_sites: $('#imp-replace').checked}});
+    $('#imp-result').innerHTML = `✅ Импортировано: ${r.imported}.` + (r.error_count ? `<div class="err">Пропущено строк: ${r.error_count}:\n${esc(r.errors.join('\n'))}</div>` : '');
+    $('#imp-text').value = ''; ENT_OFFSET = 0; loadEntries();
+  } catch (e) { $('#imp-result').innerHTML = `<span class="err">${esc(e.message)}</span>`; }
+};
+$('#add-run').onclick = async () => {
+  try {
+    await api('/api/entries', {method: 'POST', body: {site: $('#add-site').value, kinopoisk_id: +$('#add-kp').value, type: $('#add-type').value,
+      extra1: $('#add-e1').value, extra2: $('#add-e2').value, extra3: $('#add-e3').value}});
+    ['#add-kp', '#add-e1', '#add-e2', '#add-e3'].forEach(s => $(s).value = '');
+    toast('Добавлено'); loadEntries();
+  } catch (e) { toast(e.message); }
+};
+
+// ---------------- init
+(async () => {
+  const cols = await api('/api/collections');
+  $('#top-collection').innerHTML = cols.map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join('');
+  const MONTHS = ['JANUARY', 'FEBRUARY', 'MARCH', 'APRIL', 'MAY', 'JUNE', 'JULY', 'AUGUST', 'SEPTEMBER', 'OCTOBER', 'NOVEMBER', 'DECEMBER'];
+  $('#pr-month').innerHTML = MONTHS.map((m, i) => `<option value="${m}">${new Date(2000, i, 1).toLocaleString('ru', {month: 'long'})}</option>`).join('');
+  const now = new Date(); $('#pr-year').value = now.getFullYear(); $('#pr-month').value = MONTHS[now.getMonth()];
+  let mode = 'collection'; try { mode = localStorage.getItem('mode') || 'collection'; } catch (e) {}
+  await loadSettings();
+  await loadSites();
+  let tab = 'top'; try { tab = localStorage.getItem('tab') || 'top'; } catch (e) {}
+  try { BULK.open = localStorage.getItem('bulkOpen') || null; } catch (e) {}
+  if (BULK.open) $('#bulk-results').classList.remove('hidden');
+  showTab(tab);
+  setMode(mode);
+  $('#top-pages').addEventListener('input', updateCost);
+  loadQuota();
+})().catch(e => toast(e.message));
+</script>
+</body>
+</html>

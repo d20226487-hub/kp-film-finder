@@ -1,0 +1,28 @@
+services:
+  kp-gap-finder:
+    build: .
+    container_name: kp-gap-finder
+    restart: unless-stopped
+    environment:
+      APP_USER: ${APP_USER:-admin}
+      APP_PASSWORD: ${APP_PASSWORD:-}
+    volumes:
+      - kpgap-data:/data
+    networks:
+      - traefik
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=${TRAEFIK_NETWORK:-traefik}
+      - traefik.http.routers.kpgap.rule=Host(`${DOMAIN}`)
+      - traefik.http.routers.kpgap.entrypoints=${TRAEFIK_ENTRYPOINT:-websecure}
+      - traefik.http.routers.kpgap.tls=true
+      - traefik.http.routers.kpgap.tls.certresolver=${TRAEFIK_CERTRESOLVER:-letsencrypt}
+      - traefik.http.services.kpgap.loadbalancer.server.port=8000
+
+networks:
+  traefik:
+    external: true
+    name: ${TRAEFIK_NETWORK:-traefik}
+
+volumes:
+  kpgap-data:

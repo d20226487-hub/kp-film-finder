@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- board -->
+  <rect x="6" y="26" width="52" height="32" rx="4" fill="#2b2f36"/>
+  <rect x="6" y="26" width="52" height="9" fill="#f2f3f5"/>
+  <path d="M14 26 L20 35 H27 L21 26 Z M30 26 L36 35 H43 L37 26 Z M46 26 L52 35 H58 V33 L53 26 Z" fill="#2b2f36"/>
+  <!-- clapper stick, opened -->
+  <g transform="rotate(-16 8 24)">
+    <rect x="6" y="14" width="52" height="9" rx="1.5" fill="#f2f3f5"/>
+    <path d="M10 14 L16 23 H23 L17 14 Z M26 14 L32 23 H39 L33 14 Z M42 14 L48 23 H55 L49 14 Z" fill="#2b2f36"/>
+  </g>
+  <circle cx="9" cy="25.5" r="3" fill="#8a8f98"/>
+  <!-- board lines -->
+  <rect x="12" y="41" width="40" height="3" rx="1.5" fill="#5b616b"/>
+  <rect x="12" y="48" width="26" height="3" rx="1.5" fill="#5b616b"/>
+</svg>

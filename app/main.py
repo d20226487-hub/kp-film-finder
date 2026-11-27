@@ -1,0 +1,809 @@
+"""KP Gap Finder: popular Kinopoisk films -> present in video DB (apivb)? -> already on our sites?"""
+import asyncio
+import csv
+import io
+import json
+import os
+import re
+import secrets
+import sqlite3
+import time
+import uuid
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Optional
+
+import httpx
+from fastapi import Depends, FastAPI, HTTPException
+from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
+from fastapi.security import HTTPBasic, HTTPBasicCredentials
+from pydantic import BaseModel
+
+DB_PATH = os.getenv("DB_PATH", str(Path(__file__).resolve().parent.parent / "data" / "app.db"))
+APP_USER = os.getenv("APP_USER", "admin")
+APP_PASSWORD = os.getenv("APP_PASSWORD", "")
+STATIC_DIR = Path(__file__).parent / "static"
+
+DEFAULT_SETTINGS = {
+    "kp_token": "",
+    "kp_base_url": "https://kinopoiskapiunofficial.tech",
+    "vb_token": "",
+    "vb_base_url": "https://apivb.com",
+    "extra1_label": "URL",
+    "extra2_label": "Название",
+    "extra3_label": "Примечание",
+    "cache_hours": "24",
+    "concurrency": "5",
+}
+SECRET_KEYS = {"kp_token", "vb_token"}
+
+# Collection types from kinopoiskapiunofficial.tech /api/v2.2/films/collections
+COLLECTIONS = [
+    ("TOP_POPULAR_ALL", "Популярное: всё"),
+    ("TOP_POPULAR_MOVIES", "Популярные фильмы"),
+    ("POPULAR_SERIES", "Популярные сериалы"),
+    ("TOP_250_MOVIES", "Топ-250 фильмов"),
+    ("TOP_250_TV_SHOWS", "Топ-250 сериалов"),
+    ("CLOSES_RELEASES", "Ближайшие релизы"),
+    ("FAMILY", "Семейное"),
+    ("KIDS_ANIMATION_THEME", "Детские мультфильмы"),
+    ("COMICS_THEME", "По комиксам"),
+    ("LOVE_THEME", "Про любовь"),
+    ("ZOMBIE_THEME", "Про зомби"),
+    ("VAMPIRE_THEME", "Про вампиров"),
+    ("CATASTROPHE_THEME", "Фильмы-катастрофы"),
+    ("OSKAR_WINNERS_2021", "Победители «Оскара» 2021"),
+    ("TOP_100_GREATEST_MOVIES_XXI", "100 лучших фильмов XXI века"),
+    ("PROGRAMMERS_THEME", "Про программистов"),
+]
+
+# ---------------------------------------------------------------- database
+
+def init_db():
+    Path(DB_PATH).parent.mkdir(parents=True, exist_ok=True)
+    with db() as c:
+        c.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);
+            CREATE TABLE IF NOT EXISTS entries (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                site TEXT NOT NULL,
+                kinopoisk_id INTEGER NOT NULL,
+                type TEXT NOT NULL,
+                extra1 TEXT, extra2 TEXT, extra3 TEXT,
+                created_at INTEGER NOT NULL,
+                UNIQUE(site, kinopoisk_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_entries_kp ON entries(kinopoisk_id);
+            CREATE TABLE IF NOT EXISTS cache (key TEXT PRIMARY KEY, data TEXT, fetched_at INTEGER);
+            -- every film seen in a Kinopoisk response; enriches bulk-check results for free
+            CREATE TABLE IF NOT EXISTS kp_films (
+                id INTEGER PRIMARY KEY, name TEXT, name_orig TEXT, year TEXT, type TEXT,
+                rating_kp REAL, rating_imdb REAL, genres TEXT, countries TEXT, updated_at INTEGER
+            );
+            CREATE TABLE IF NOT EXISTS kp_usage (day TEXT, endpoint TEXT, count INTEGER NOT NULL DEFAULT 0,
+                                                 PRIMARY KEY (day, endpoint));
+            UPDATE settings SET value='Название' WHERE key='extra2_label' AND value='Title';
+            UPDATE settings SET value='Примечание' WHERE key='extra3_label' AND value='Note';
+            """
+        )
+
+
+def fold(text: str) -> str:
+    """Case-insensitive form for search; also treats ё as е."""
+    return text.casefold().replace("ё", "е")
+
+
+@contextmanager
+def db():
+    conn = sqlite3.connect(DB_PATH, timeout=30)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA synchronous=NORMAL")  # safe with WAL, much faster commits
+    # SQLite's LIKE/lower() only fold ASCII; this folds any alphabet (Cyrillic too) for case-insensitive search
+    conn.create_function("ci", 1, lambda v: fold(v) if isinstance(v, str) else v, deterministic=True)
+    try:
+        yield conn
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def get_settings() -> dict:
+    s = dict(DEFAULT_SETTINGS)
+    with db() as c:
+        for r in c.execute("SELECT key, value FROM settings"):
+            s[r["key"]] = r["value"]
+    return s
+
+
+def cache_get(key: str, max_age_s: int):
+    with db() as c:
+        r = c.execute("SELECT data, fetched_at FROM cache WHERE key=?", (key,)).fetchone()
+    if r and time.time() - r["fetched_at"] < max_age_s:
+        return json.loads(r["data"])
+    return None
+
+
+def cache_set(key: str, data):
+    with db() as c:
+        c.execute(
+            "INSERT OR REPLACE INTO cache(key, data, fetched_at) VALUES (?,?,?)",
+            (key, json.dumps(data, ensure_ascii=False), int(time.time())),
+        )
+
+
+# ---------------------------------------------------------------- auth
+
+security = HTTPBasic(auto_error=False)
+
+
+def auth(creds: Optional[HTTPBasicCredentials] = Depends(security)):
+    if not APP_PASSWORD:
+        return
+    ok = creds is not None and secrets.compare_digest(creds.username, APP_USER) and secrets.compare_digest(
+        creds.password, APP_PASSWORD
+    )
+    if not ok:
+        raise HTTPException(401, "Требуется авторизация", headers={"WWW-Authenticate": "Basic"})
+
+
+# /docs is our Russian user guide; the auto-generated API reference lives at /api/docs
+app = FastAPI(title="KP Gap Finder", dependencies=[Depends(auth)], docs_url="/api/docs", redoc_url=None)
+README_PATH = Path(__file__).resolve().parent.parent / "README.md"
+
+
+@app.on_event("startup")
+def _startup():
+    init_db()
+    backfill_kp_films()
+
+
+def backfill_kp_films():
+    """One-off: fill kp_films from Kinopoisk pages already in the cache (no API requests)."""
+    with db() as c:
+        if c.execute("SELECT 1 FROM kp_films LIMIT 1").fetchone():
+            return
+        pages = [r["data"] for r in c.execute("SELECT data FROM cache WHERE key LIKE 'kp:%'")]
+    items = []
+    for data in pages:
+        try:
+            for f in (json.loads(data) or {}).get("items") or []:
+                if f.get("kinopoiskId"):
+                    items.append(kp_item(f, 0))
+        except (ValueError, AttributeError):
+            continue
+    save_kp_films(items)
+
+
+@app.get("/")
+def index():
+    return FileResponse(STATIC_DIR / "index.html", headers={"Cache-Control": "no-cache"})  # always revalidate after updates
+
+
+@app.get("/favicon.svg", include_in_schema=False)
+@app.get("/favicon.ico", include_in_schema=False)
+def favicon():
+    return FileResponse(STATIC_DIR / "favicon.svg", media_type="image/svg+xml",
+                        headers={"Cache-Control": "public, max-age=86400"})
+
+
+@app.get("/docs")
+def docs_page():
+    return FileResponse(STATIC_DIR / "docs.html", headers={"Cache-Control": "no-cache"})  # always revalidate after updates
+
+
+@app.get("/api/readme", response_class=PlainTextResponse)
+def readme():
+    if not README_PATH.exists():
+        raise HTTPException(404, "Документация не найдена")
+    return README_PATH.read_text(encoding="utf-8")
+
+
+@app.get("/api/version")
+def version():
+    """Changes whenever the page or server code changes; open pages compare it to offer a reload."""
+    files = list(STATIC_DIR.glob("*.html")) + list(Path(__file__).parent.glob("*.py"))
+    return {"version": str(int(max(f.stat().st_mtime for f in files)))}
+
+
+@app.get("/healthz")
+def healthz():
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------- settings
+
+def mask(v: str) -> str:
+    return "" if not v else ("•" * 6 + v[-4:])
+
+
+@app.get("/api/settings")
+def read_settings():
+    s = get_settings()
+    out = {k: (mask(v) if k in SECRET_KEYS else v) for k, v in s.items()}
+    out["kp_token_set"] = bool(s["kp_token"])
+    out["vb_token_set"] = bool(s["vb_token"])
+    return out
+
+
+@app.put("/api/settings")
+def write_settings(payload: dict):
+    with db() as c:
+        for k, v in payload.items():
+            if k not in DEFAULT_SETTINGS:
+                continue
+            v = "" if v is None else str(v).strip()
+            if k in SECRET_KEYS and (v == "" or v.startswith("•")):
+                continue  # empty / masked value = keep existing token
+            if k.endswith("_base_url"):
+                v = v.rstrip("/") or DEFAULT_SETTINGS[k]
+            c.execute("INSERT OR REPLACE INTO settings(key, value) VALUES (?,?)", (k, v))
+    return read_settings()
+
+
+@app.post("/api/settings/test")
+async def test_settings():
+    s = get_settings()
+    out = {}
+    async with httpx.AsyncClient(timeout=20) as client:
+        try:
+            await kp_fetch_page(client, s, "TOP_POPULAR_ALL", 1, use_cache=False)
+            out["kp"] = {"ok": True, "message": "API Кинопоиска: подключение работает"}
+        except Exception as e:  # noqa: BLE001
+            out["kp"] = {"ok": False, "message": str(e)}
+        try:
+            r = await vb_lookup(client, s, 326, use_cache=False)  # 326 = The Shawshank Redemption
+            out["vb"] = {"ok": True, "message": f"Видеобаза: подключение работает (тестовый фильм {'найден' if r['in_db'] else 'не найден'})"}
+        except Exception as e:  # noqa: BLE001
+            out["vb"] = {"ok": False, "message": str(e)}
+    return out
+
+
+# ---------------------------------------------------------------- external APIs
+
+class ApiError(Exception):
+    pass
+
+
+class FatalApiError(ApiError):
+    """Wrong or missing token: retrying other films is pointless, a bulk job must stop."""
+
+
+async def kp_fetch_page(client: httpx.AsyncClient, s: dict, collection: str, page: int, use_cache=True) -> dict:
+    return await kp_get(client, s, "/api/v2.2/films/collections", {"type": collection, "page": page}, use_cache)
+
+
+async def kp_get(client: httpx.AsyncClient, s: dict, path: str, params: dict, use_cache=True, ttl: int | None = None):
+    if not s["kp_token"]:
+        raise ApiError("Не указан токен API Кинопоиска (Настройки)")
+    params = {k: v for k, v in params.items() if v not in (None, "")}
+    key = "kp:" + s["kp_base_url"] + path + "?" + "&".join(f"{k}={params[k]}" for k in sorted(params))
+    if ttl is None:
+        ttl = int(float(s.get("cache_hours") or 0) * 3600)
+    if use_cache and (hit := cache_get(key, ttl)) is not None:
+        return hit
+    r = await client.get(f"{s['kp_base_url']}{path}", params=params, headers={"X-API-KEY": s["kp_token"]})
+    if r.status_code not in (401, 402, 429):  # rejected calls do not use up the quota
+        log_kp_request(path)
+    if r.status_code == 401:
+        raise ApiError("Кинопоиск: неверный или пустой токен (401)")
+    if r.status_code == 402:
+        raise ApiError("Кинопоиск: исчерпан лимит запросов (402)")
+    if r.status_code == 429:
+        raise ApiError("Кинопоиск: слишком много запросов (429), повторите чуть позже")
+    if r.status_code >= 400:
+        raise ApiError(f"Кинопоиск: HTTP {r.status_code}: {r.text[:200]}")
+    data = r.json()
+    cache_set(key, data)
+    return data
+
+
+def summarize_vb(raw) -> dict:
+    """apivb videos.json returns a list of video entries (one per translation). Empty list = not in DB."""
+    items = raw if isinstance(raw, list) else []
+    if isinstance(raw, dict) and isinstance(raw.get("data"), list):
+        items = raw["data"]
+    translators, qualities, blocked = [], set(), set()
+    kind, title_ru, title_en, year, last_added = None, None, None, None, None
+    for v in items:
+        if not isinstance(v, dict):
+            continue
+        title_ru = title_ru or v.get("title_ru")
+        title_en = title_en or v.get("title_en")
+        year = year or v.get("year")
+        if v.get("translator") and v["translator"] not in translators:
+            translators.append(v["translator"])
+        if v.get("quality"):
+            qualities.add(v["quality"])
+        if isinstance(v.get("block"), list):
+            blocked.update(v["block"])
+        iframe = v.get("iframe_url") or ""
+        if "/serial/" in iframe or v.get("serial_episodes"):
+            kind = "serial"
+        elif "/movie/" in iframe and not kind:
+            kind = "movie"
+        d = v.get("update_date") or v.get("added_date")
+        if d and (not last_added or d > last_added):
+            last_added = d
+    return {
+        "in_db": len(items) > 0,
+        "videos": len(items),
+        "translators": translators,
+        "qualities": sorted(qualities),
+        "blocked": sorted(blocked),
+        "kind": kind,
+        "title_ru": title_ru,
+        "title_en": title_en,
+        "year": year,
+        "last_update": last_added,
+    }
+
+
+def vb_cache_key(s: dict, kp_id: int) -> str:
+    return f"vb:{s['vb_base_url']}:{kp_id}"
+
+
+async def vb_lookup(client: httpx.AsyncClient, s: dict, kp_id: int, use_cache=True, store=True) -> dict:
+    """store=False: caller writes the cache itself (bulk jobs do it once per batch)."""
+    if not s["vb_token"]:
+        raise FatalApiError("Не указан токен видеобазы (Настройки)")
+    key = vb_cache_key(s, kp_id)
+    ttl = int(float(s.get("cache_hours") or 0) * 3600)
+    if use_cache and (hit := cache_get(key, ttl)) is not None:
+        return hit
+    url = f"{s['vb_base_url']}/api/videos.json"
+    last_err = None
+    for attempt in range(3):
+        try:
+            r = await client.get(url, params={"id_kp": kp_id, "token": s["vb_token"]})
+            if r.status_code == 404:
+                raw = []
+            elif r.status_code in (401, 403):
+                raise FatalApiError(f"Видеобаза: доступ запрещён ({r.status_code}), проверьте токен")
+            elif r.status_code == 429 or r.status_code >= 500:
+                last_err = f"Видеобаза: HTTP {r.status_code}"
+                await asyncio.sleep(1.5 * (attempt + 1))
+                continue
+            elif r.status_code >= 400:
+                raise ApiError(f"Видеобаза: HTTP {r.status_code}: {r.text[:200]}")
+            else:
+                raw = r.json() if r.text.strip() else []
+                if isinstance(raw, dict) and raw.get("error"):
+                    raise ApiError(f"Видеобаза: {raw.get('error')}")
+            res = summarize_vb(raw)
+            if store:
+                cache_set(key, res)
+            return res
+        except httpx.HTTPError as e:
+            last_err = f"Видеобаза: {type(e).__name__}"
+            await asyncio.sleep(1.5 * (attempt + 1))
+    raise ApiError(last_err or "Видеобаза: неизвестная ошибка")
+
+
+# ---------------------------------------------------------------- matching with our sites
+
+def save_kp_films(items: list[dict]):
+    """Remember film details from Kinopoisk responses (genres, countries, ratings, titles)."""
+    rows = [(it["kinopoisk_id"], it.get("name"), it.get("name_orig"), str(it["year"]) if it.get("year") else None,
+             it.get("kp_type"), it.get("rating_kp"), it.get("rating_imdb"),
+             json.dumps(it.get("genres") or [], ensure_ascii=False), json.dumps(it.get("countries") or [], ensure_ascii=False),
+             int(time.time())) for it in items if it.get("kinopoisk_id")]
+    if not rows:
+        return
+    with db() as c:
+        # keep known values when a newer response lacks them (premieres have no ratings, for example)
+        c.executemany(
+            """INSERT INTO kp_films(id, name, name_orig, year, type, rating_kp, rating_imdb, genres, countries, updated_at)
+               VALUES (?,?,?,?,?,?,?,?,?,?)
+               ON CONFLICT(id) DO UPDATE SET
+                 name=COALESCE(excluded.name, name), name_orig=COALESCE(excluded.name_orig, name_orig),
+                 year=COALESCE(excluded.year, year), type=COALESCE(excluded.type, type),
+                 rating_kp=COALESCE(excluded.rating_kp, rating_kp), rating_imdb=COALESCE(excluded.rating_imdb, rating_imdb),
+                 genres=CASE WHEN excluded.genres='[]' THEN genres ELSE excluded.genres END,
+                 countries=CASE WHEN excluded.countries='[]' THEN countries ELSE excluded.countries END,
+                 updated_at=excluded.updated_at""", rows)
+
+
+def sites_for(kp_ids: list[int]) -> dict[int, list[dict]]:
+    out: dict[int, list[dict]] = {}
+    if not kp_ids:
+        return out
+    with db() as c:
+        for chunk in range(0, len(kp_ids), 500):
+            ids = kp_ids[chunk : chunk + 500]
+            q = f"SELECT site, kinopoisk_id, type FROM entries WHERE kinopoisk_id IN ({','.join('?' * len(ids))})"
+            for r in c.execute(q, ids):
+                out.setdefault(r["kinopoisk_id"], []).append({"site": r["site"], "type": r["type"]})
+    return out
+
+
+# ---------------------------------------------------------------- background jobs
+
+JOBS: dict[str, dict] = {}
+TASKS: set = set()  # keep references so background tasks are not garbage-collected
+
+
+def spawn(coro):
+    t = asyncio.create_task(coro)
+    TASKS.add(t)
+    t.add_done_callback(TASKS.discard)
+
+
+def new_job(kind: str) -> dict:
+    # keep memory bounded
+    if len(JOBS) > 50:
+        for k in sorted(JOBS, key=lambda k: JOBS[k]["created"])[:25]:
+            JOBS.pop(k, None)
+    job = {"id": uuid.uuid4().hex[:12], "kind": kind, "status": "running", "stage": "", "done": 0, "total": 0,
+           "items": [], "errors": [], "created": time.time()}
+    JOBS[job["id"]] = job
+    return job
+
+
+async def check_items(job: dict, client: httpx.AsyncClient, s: dict, items: list[dict], use_cache: bool):
+    """items: [{kinopoisk_id, ...kp fields}] -> fills vb + sites."""
+    job["stage"] = "Проверка по видеобазе"
+    job["total"] = len(items)
+    job["done"] = 0
+    sem = asyncio.Semaphore(max(1, int(s.get("concurrency") or 5)))
+
+    async def one(it):
+        async with sem:
+            try:
+                it["vb"] = await vb_lookup(client, s, it["kinopoisk_id"], use_cache=use_cache)
+            except Exception as e:  # noqa: BLE001
+                it["vb"] = None
+                it["vb_error"] = str(e)
+                if len(job["errors"]) < 20:
+                    job["errors"].append(f"{it['kinopoisk_id']}: {e}")
+            job["done"] += 1
+
+    await asyncio.gather(*(one(it) for it in items))
+    site_map = sites_for([it["kinopoisk_id"] for it in items])
+    for it in items:
+        it["sites"] = site_map.get(it["kinopoisk_id"], [])
+        vb = it.get("vb") or {}
+        # fill titles for bulk-check ids from the video DB
+        it["name"] = it.get("name") or vb.get("title_ru") or vb.get("title_en")
+        it["year"] = it.get("year") or vb.get("year")
+    return items
+
+
+def kp_item(f: dict, rank: int) -> dict:
+    return {
+        "rank": rank,
+        "kinopoisk_id": f.get("kinopoiskId"),
+        "name": f.get("nameRu") or f.get("nameEn") or f.get("nameOriginal"),
+        "name_orig": f.get("nameOriginal") or f.get("nameEn"),
+        "year": f.get("year"),
+        "kp_type": f.get("type"),
+        "rating_kp": f.get("ratingKinopoisk"),
+        "rating_imdb": f.get("ratingImdb"),
+        "genres": [g.get("genre") for g in f.get("genres") or [] if g.get("genre")],
+        "countries": [g.get("country") for g in f.get("countries") or [] if g.get("country")],
+        "poster": f.get("posterUrlPreview"),
+        "premiere_ru": f.get("premiereRu"),
+    }
+
+
+async def run_top_job(job: dict, req: "TopReq", use_cache: bool):
+    s = get_settings()
+    try:
+        async with httpx.AsyncClient(timeout=25) as client:
+            items, seen = [], set()
+
+            def add(raw_items):
+                for f in raw_items or []:
+                    kid = f.get("kinopoiskId")
+                    if kid and kid not in seen:
+                        seen.add(kid)
+                        items.append(kp_item(f, len(items) + 1))
+
+            if req.mode == "premieres":
+                job["stage"] = "Загрузка премьер Кинопоиска"
+                job["total"] = 1
+                data = await kp_get(client, s, "/api/v2.2/films/premieres",
+                                    {"year": req.year, "month": req.month}, use_cache)
+                add(data.get("items"))
+                job["done"] = 1
+            else:
+                pages = max(1, min(req.pages, 20 if req.mode == "filter" else 50))
+                job["stage"] = "Загрузка " + ("результатов фильтра" if req.mode == "filter" else "подборки") + " Кинопоиска"
+                job["total"] = pages
+                for p in range(1, pages + 1):
+                    if req.mode == "filter":
+                        params = {
+                            "type": req.type, "order": req.order, "genres": req.genre, "countries": req.country,
+                            "ratingFrom": req.rating_from, "ratingTo": req.rating_to,
+                            "yearFrom": req.year_from, "yearTo": req.year_to, "keyword": (req.keyword or "").strip(),
+                            "page": p,
+                        }
+                        data = await kp_get(client, s, "/api/v2.2/films", params, use_cache)
+                    else:
+                        data = await kp_fetch_page(client, s, req.collection, p, use_cache=use_cache)
+                    add(data.get("items"))
+                    job["done"] = p
+                    if p >= int(data.get("totalPages") or pages):
+                        break
+            save_kp_films(items)
+            job["items"] = await check_items(job, client, s, items, use_cache)
+        job["status"] = "done"
+    except Exception as e:  # noqa: BLE001
+        job["status"] = "error"
+        job["errors"].insert(0, str(e))
+
+
+MONTHS = ["JANUARY", "FEBRUARY", "MARCH", "APRIL", "MAY", "JUNE", "JULY", "AUGUST", "SEPTEMBER", "OCTOBER",
+          "NOVEMBER", "DECEMBER"]
+
+
+class TopReq(BaseModel):
+    mode: str = "collection"  # collection | filter | premieres
+    collection: str = "TOP_POPULAR_ALL"
+    pages: int = 5
+    refresh: bool = False
+    # filter mode (/api/v2.2/films): one genre + one country max, 400 results max
+    type: str = "ALL"
+    order: str = "NUM_VOTE"
+    genre: Optional[int] = None
+    country: Optional[int] = None
+    rating_from: Optional[float] = None
+    rating_to: Optional[float] = None
+    year_from: Optional[int] = None
+    year_to: Optional[int] = None
+    keyword: Optional[str] = None
+    # premieres mode
+    year: Optional[int] = None
+    month: Optional[str] = None
+
+
+@app.get("/api/collections")
+def collections():
+    return [{"id": k, "name": v} for k, v in COLLECTIONS]
+
+
+MSK = timezone(timedelta(hours=3))  # Kinopoisk API daily quota resets at midnight Moscow time
+
+
+def msk_today() -> str:
+    return datetime.now(MSK).strftime("%Y-%m-%d")
+
+
+ENDPOINT_LABELS = {
+    "/api/v2.2/films/collections": "Подборки",
+    "/api/v2.2/films": "Фильтр",
+    "/api/v2.2/films/premieres": "Премьеры",
+    "/api/v2.2/films/filters": "Списки жанров и стран",
+}
+
+
+def log_kp_request(path: str):
+    """Counts real (non-cached) requests this app sent to the Kinopoisk API, per Moscow day."""
+    with db() as c:
+        c.execute(
+            "INSERT INTO kp_usage(day, endpoint, count) VALUES (?,?,1) "
+            "ON CONFLICT(day, endpoint) DO UPDATE SET count = count + 1",
+            (msk_today(), path),
+        )
+
+
+@app.get("/api/kp/quota")
+async def kp_quota():
+    """Official usage of the API key (same numbers as the kinopoiskapiunofficial.tech profile)
+    plus what this app itself sent today."""
+    s = get_settings()
+    with db() as c:
+        rows = c.execute("SELECT endpoint, count FROM kp_usage WHERE day=? ORDER BY count DESC", (msk_today(),)).fetchall()
+    app_today = [{"endpoint": r["endpoint"], "label": ENDPOINT_LABELS.get(r["endpoint"], r["endpoint"]), "count": r["count"]}
+                 for r in rows]
+    out = {"app_today": app_today, "app_today_total": sum(r["count"] for r in app_today), "official": None, "error": None}
+    if not s["kp_token"]:
+        out["error"] = "Не указан токен API Кинопоиска (Настройки)"
+        return out
+    try:
+        async with httpx.AsyncClient(timeout=15) as client:
+            r = await client.get(f"{s['kp_base_url']}/api/v1/api_keys/{s['kp_token']}",
+                                 headers={"X-API-KEY": s["kp_token"]})
+        if r.status_code >= 400:
+            out["error"] = f"Кинопоиск: HTTP {r.status_code}"
+        else:
+            d = r.json()
+            out["official"] = {
+                "daily_used": (d.get("dailyQuota") or {}).get("used"),
+                "daily_limit": (d.get("dailyQuota") or {}).get("value"),
+                "total_used": (d.get("totalQuota") or {}).get("used"),
+                "total_limit": (d.get("totalQuota") or {}).get("value"),
+                "account_type": d.get("accountType"),
+            }
+    except httpx.HTTPError as e:
+        out["error"] = f"Кинопоиск: {type(e).__name__}"
+    return out
+
+
+@app.get("/api/kp/filters")
+async def kp_filters():
+    """Genre and country ids for the filter mode (cached for a week)."""
+    s = get_settings()
+    try:
+        async with httpx.AsyncClient(timeout=20) as client:
+            data = await kp_get(client, s, "/api/v2.2/films/filters", {}, True, ttl=7 * 86400)
+    except ApiError as e:
+        raise HTTPException(502, str(e))
+    genres = sorted((g for g in data.get("genres", []) if g.get("genre")), key=lambda g: g["genre"])
+    countries = sorted((c for c in data.get("countries", []) if c.get("country")), key=lambda c: c["country"])
+    return {"genres": genres, "countries": countries}
+
+
+@app.post("/api/jobs/top")
+async def start_top(req: TopReq):
+    if req.mode not in ("collection", "filter", "premieres"):
+        raise HTTPException(400, "Неизвестный режим")
+    if req.mode == "collection" and req.collection not in dict(COLLECTIONS):
+        raise HTTPException(400, "Неизвестная подборка")
+    if req.mode == "filter":
+        if req.type not in ("ALL", "FILM", "TV_SERIES", "MINI_SERIES", "TV_SHOW"):
+            raise HTTPException(400, "Неизвестный тип")
+        if req.order not in ("RATING", "NUM_VOTE", "YEAR"):
+            raise HTTPException(400, "Неизвестная сортировка")
+    if req.mode == "premieres":
+        if not req.year or req.month not in MONTHS:
+            raise HTTPException(400, "Для премьер укажите год и месяц")
+    job = new_job("top")
+    spawn(run_top_job(job, req, not req.refresh))
+    return {"id": job["id"]}
+
+
+@app.get("/api/jobs/{job_id}")
+def get_job(job_id: str):
+    job = JOBS.get(job_id)
+    if not job:
+        raise HTTPException(404, "Задача не найдена (сервер перезапускался?)")
+    return job
+
+
+# ---------------------------------------------------------------- our sites (entries)
+
+class Entry(BaseModel):
+    site: str
+    kinopoisk_id: int
+    type: str
+    extra1: Optional[str] = None
+    extra2: Optional[str] = None
+    extra3: Optional[str] = None
+
+
+class ImportReq(BaseModel):
+    text: str
+    replace_sites: bool = False  # delete existing rows of sites present in the import first
+
+
+def norm_site(s: str) -> str:
+    s = (s or "").strip().lower()
+    s = re.sub(r"^https?://", "", s)
+    return s.split("/")[0].removeprefix("www.")
+
+
+def upsert(c, e: Entry):
+    c.execute(
+        """INSERT INTO entries(site, kinopoisk_id, type, extra1, extra2, extra3, created_at)
+           VALUES (?,?,?,?,?,?,?)
+           ON CONFLICT(site, kinopoisk_id) DO UPDATE SET
+             type=excluded.type, extra1=excluded.extra1, extra2=excluded.extra2, extra3=excluded.extra3""",
+        (norm_site(e.site), e.kinopoisk_id, e.type.strip(), e.extra1 or None, e.extra2 or None, e.extra3 or None,
+         int(time.time())),
+    )
+
+
+@app.get("/api/sites")
+def list_sites():
+    with db() as c:
+        return [dict(r) for r in c.execute(
+            "SELECT site, COUNT(*) AS count FROM entries GROUP BY site ORDER BY site")]
+
+
+@app.get("/api/entries")
+def list_entries(site: str = "", q: str = "", limit: int = 100, offset: int = 0):
+    where, args = [], []
+    if site:
+        where.append("site=?")
+        args.append(site)
+    if q:
+        where.append("(instr(CAST(kinopoisk_id AS TEXT), ?) > 0 OR instr(ci(type), ?) > 0 OR instr(ci(extra1), ?) > 0"
+                     " OR instr(ci(extra2), ?) > 0 OR instr(ci(extra3), ?) > 0)")
+        args += [fold(q.strip())] * 5
+    w = ("WHERE " + " AND ".join(where)) if where else ""
+    with db() as c:
+        total = c.execute(f"SELECT COUNT(*) FROM entries {w}", args).fetchone()[0]
+        rows = c.execute(f"SELECT * FROM entries {w} ORDER BY id DESC LIMIT ? OFFSET ?",
+                         args + [min(limit, 1000), offset]).fetchall()
+    return {"total": total, "items": [dict(r) for r in rows]}
+
+
+@app.post("/api/entries")
+def add_entry(e: Entry):
+    if not e.site.strip() or not e.type.strip():
+        raise HTTPException(400, "Сайт, ID Кинопоиска и тип обязательны")
+    with db() as c:
+        upsert(c, e)
+    return {"ok": True}
+
+
+@app.post("/api/entries/import")
+def import_entries(req: ImportReq):
+    text = req.text.lstrip("﻿")
+    lines = [l for l in text.splitlines() if l.strip()]
+    if not lines:
+        raise HTTPException(400, "Нечего импортировать")
+    def split(line: str) -> list[str]:  # separator detected per line: tab > ; > ,
+        d = "\t" if "\t" in line else (";" if ";" in line else ",")
+        return next(csv.reader([line], delimiter=d))
+
+    rows = [split(l) for l in lines]
+    delim = ";"
+    parsed, errors = [], []
+    for n, row in enumerate(rows, 1):
+        row = [x.strip() for x in row]
+        if len(row) < 3 or not row[1].isdigit():
+            if n == 1 and len(row) >= 2 and not row[1].isdigit():
+                continue  # header
+            errors.append(f"строка {n}: ожидается сайт{delim}kinopoisk_id{delim}тип")
+            continue
+        if not row[0] or not row[2]:
+            errors.append(f"строка {n}: сайт и тип обязательны")
+            continue
+        extras = (row[3:6] + [None, None, None])[:3]
+        parsed.append(Entry(site=row[0], kinopoisk_id=int(row[1]), type=row[2],
+                            extra1=extras[0], extra2=extras[1], extra3=extras[2]))
+    with db() as c:
+        if req.replace_sites:
+            for s in {norm_site(p.site) for p in parsed}:
+                c.execute("DELETE FROM entries WHERE site=?", (s,))
+        for p in parsed:
+            upsert(c, p)
+    return {"imported": len(parsed), "errors": errors[:50], "error_count": len(errors)}
+
+
+@app.delete("/api/entries/{entry_id}")
+def delete_entry(entry_id: int):
+    with db() as c:
+        c.execute("DELETE FROM entries WHERE id=?", (entry_id,))
+    return {"ok": True}
+
+
+@app.delete("/api/sites/{site}")
+def delete_site(site: str):
+    with db() as c:
+        n = c.execute("DELETE FROM entries WHERE site=?", (site,)).rowcount
+    return {"deleted": n}
+
+
+@app.get("/api/entries/export.csv")
+def export_entries(site: str = ""):
+    s = get_settings()
+    with db() as c:
+        q = "SELECT site, kinopoisk_id, type, extra1, extra2, extra3 FROM entries"
+        rows = c.execute(q + (" WHERE site=?" if site else "") + " ORDER BY site, kinopoisk_id",
+                         [site] if site else []).fetchall()
+    buf = io.StringIO()
+    w = csv.writer(buf, delimiter=";")
+    w.writerow(["site", "kinopoisk_id", "type", s["extra1_label"], s["extra2_label"], s["extra3_label"]])
+    for r in rows:
+        w.writerow(list(r))
+    return StreamingResponse(iter(["﻿" + buf.getvalue()]), media_type="text/csv",
+                             headers={"Content-Disposition": "attachment; filename=entries.csv"})
+
+
+@app.post("/api/cache/clear")
+def clear_cache():
+    with db() as c:
+        n = c.execute("DELETE FROM cache").rowcount
+    return {"deleted": n}
+
+
+# ---------------------------------------------------------------- bulk check (persistent background jobs)
+# imported last: app.bulk uses the helpers defined above
+from app.bulk import bulk_startup, router as bulk_router  # noqa: E402
+
+app.include_router(bulk_router)
+app.add_event_handler("startup", bulk_startup)
