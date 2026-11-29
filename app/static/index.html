@@ -78,7 +78,6 @@
   th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line); vertical-align: middle; }
   th { font-size: 12px; color: var(--muted); font-weight: 600; white-space: nowrap; cursor: pointer; user-select: none; }
   td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
-  img.poster { width: 34px; height: 50px; object-fit: cover; border-radius: 3px; background: var(--mute-bg); display: block; }
   .badge { display: inline-block; padding: 2px 8px; border-radius: 10px; font-size: 12px; white-space: nowrap; }
   .b-ok { background: var(--ok-bg); color: var(--ok); }
   .b-warn { background: var(--warn-bg); color: var(--warn); }
@@ -696,14 +695,12 @@ const STATUS = {
   error:  {label: 'Ошибка проверки',           cls: 'b-bad',  hint: ''},
 };
 const ageLabel = (v) => v && String(v).startsWith('age') ? String(v).slice(3) + '+' : (v || '');
-// extra Kinopoisk details under the title: age, duration, IMDb link, cover/logo links, description
+// extra Kinopoisk details under the title: age, duration, IMDb link, description
 function kpExtras(it) {
   const bits = [];
   if (it.age_limit) bits.push(`<span class="badge b-mute">${esc(ageLabel(it.age_limit))}</span>`);
   if (it.duration) bits.push(`${it.duration} мин`);
   if (it.imdb_id) bits.push(`<a href="https://www.imdb.com/title/${esc(it.imdb_id)}/" target="_blank" rel="noopener">IMDb ${esc(it.imdb_id)}</a>`);
-  if (it.cover_url) bits.push(`<a href="${esc(it.cover_url)}" target="_blank" rel="noopener">обложка</a>`);
-  if (it.logo_url) bits.push(`<a href="${esc(it.logo_url)}" target="_blank" rel="noopener">логотип</a>`);
   const line = bits.length ? `<div class="small muted kp-extra">${bits.join(' · ')}</div>` : '';
   const desc = it.description ? `<div class="small muted desc" title="${esc(it.description)}">${esc(it.description)}</div>` : '';
   return line + desc;
@@ -750,7 +747,7 @@ function renderResults() {
   rows.sort((a, b) => { const x = val(a, SORT.key), y = val(b, SORT.key); return (x > y ? 1 : x < y ? -1 : 0) * SORT.dir; });
 
   const top = RES_KIND === 'top';
-  const cols = [['rank', '#', 'num'], ['', ''], ['name', 'Фильм'], ['year', 'Год', 'num']]
+  const cols = [['rank', '#', 'num'], ['name', 'Фильм'], ['year', 'Год', 'num']]
     .concat(top ? [['rating', 'КП / IMDb', 'num'], ['', 'Тип']] : [])
     .concat([['db', 'Видеобаза'], ['sites', 'Наши сайты'], ['status', 'Статус']]);
   $('#res-table thead').innerHTML = '<tr>' + cols.map(([k, l, c]) => `<th class="${c || ''}" data-k="${k}">${l}${SORT.key === k && k ? (SORT.dir > 0 ? ' ▲' : ' ▼') : ''}</th>`).join('') + '</tr>';
@@ -766,7 +763,6 @@ function renderResults() {
     const st = STATUS[it._st];
     return `<tr>
       <td class="num muted">${it.rank}</td>
-      <td>${it.poster ? `<img class="poster" loading="lazy" src="${esc(it.poster)}">` : ''}</td>
       <td><a href="https://www.kinopoisk.ru/film/${it.kinopoisk_id}/" target="_blank" rel="noopener">${esc(it.name || '(без названия)')}</a>
           <div class="small muted">${it.name_orig && it.name_orig !== it.name ? esc(it.name_orig) + ' · ' : ''}id ${it.kinopoisk_id}${it.genres ? ' · ' + esc(it.genres.slice(0, 3).join(', ')) : ''}${it.countries && it.countries.length ? ' · ' + esc(it.countries.slice(0, 2).join(', ')) : ''}${it.premiere_ru ? ' · премьера ' + esc(it.premiere_ru) : ''}</div>${kpExtras(it)}</td>
       <td class="num">${esc(it.year || '')}</td>
@@ -794,11 +790,11 @@ $('#copy-ids').onclick = async () => {
 $('#export-results').onclick = () => {
   const rows = $('#results')._rows || [];
   const head = ['№', 'kinopoisk_id', 'Название', 'Оригинальное название', 'Год', 'Рейтинг КП', 'Рейтинг IMDb', 'Тип', 'Жанры', 'Страны', 'Премьера',
-    'IMDb ID', 'Возраст', 'Длительность, мин', 'Описание', 'Обложка', 'Логотип',
+    'IMDb ID', 'Возраст', 'Длительность, мин', 'Описание',
     'В базе', 'Переводов', 'Качество', 'Переводы', 'Гео-блок', 'Наши сайты', 'Статус'];
   const lines = [head].concat(rows.map(it => [it.rank, it.kinopoisk_id, it.name, it.name_orig, it.year, it.rating_kp, it.rating_imdb, TYPE_LABEL[it.kp_type] || it.kp_type,
     (it.genres || []).join(', '), (it.countries || []).join(', '), it.premiere_ru || '',
-    it.imdb_id || '', ageLabel(it.age_limit), it.duration || '', it.description || '', it.cover_url || '', it.logo_url || '',
+    it.imdb_id || '', ageLabel(it.age_limit), it.duration || '', it.description || '',
     it.vb ? (it.vb.in_db ? 1 : 0) : '', it.vb ? it.vb.videos : '', it.vb ? it.vb.qualities.join(', ') : '', it.vb ? it.vb.translators.join(', ') : '',
     it.vb ? it.vb.blocked.join(', ') : '', it.sites.map(s => s.site).join(', '), STATUS[it._st].label]));
   const csv = '﻿' + lines.map(r => r.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(';')).join('\n');

@@ -85,7 +85,7 @@ def init_db():
             CREATE TABLE IF NOT EXISTS kp_films (
                 id INTEGER PRIMARY KEY, name TEXT, name_orig TEXT, year TEXT, type TEXT,
                 rating_kp REAL, rating_imdb REAL, genres TEXT, countries TEXT, updated_at INTEGER,
-                imdb_id TEXT, description TEXT, age_limit TEXT, duration INTEGER, cover_url TEXT, logo_url TEXT
+                imdb_id TEXT, description TEXT, age_limit TEXT, duration INTEGER
             );
             CREATE TABLE IF NOT EXISTS kp_usage (day TEXT, endpoint TEXT, count INTEGER NOT NULL DEFAULT 0,
                                                  PRIMARY KEY (day, endpoint));
@@ -197,8 +197,8 @@ def api_reference():
     return get_swagger_ui_html(openapi_url="/api/openapi.json", title="KP Gap Finder — API")
 
 
-KP_FILM_EXTRA_COLUMNS = {"imdb_id": "TEXT", "description": "TEXT", "age_limit": "TEXT", "duration": "INTEGER",
-                         "cover_url": "TEXT", "logo_url": "TEXT"}
+KP_FILM_EXTRA_COLUMNS = {"imdb_id": "TEXT", "description": "TEXT", "age_limit": "TEXT", "duration": "INTEGER"}
+KP_FILM_DROPPED_COLUMNS = ("cover_url", "logo_url")  # image links are not kept
 
 
 @app.on_event("startup")
@@ -209,6 +209,9 @@ def _startup():
         missing = [k for k in KP_FILM_EXTRA_COLUMNS if k not in have]
         for col in missing:
             c.execute(f"ALTER TABLE kp_films ADD COLUMN {col} {KP_FILM_EXTRA_COLUMNS[col]}")
+        for col in KP_FILM_DROPPED_COLUMNS:
+            if col in have:
+                c.execute(f"ALTER TABLE kp_films DROP COLUMN {col}")
     backfill_kp_films(force=bool(missing))
 
 
@@ -473,16 +476,16 @@ def save_kp_films(items: list[dict]):
     rows = [(it["kinopoisk_id"], it.get("name"), it.get("name_orig"), str(it["year"]) if it.get("year") else None,
              it.get("kp_type"), it.get("rating_kp"), it.get("rating_imdb"),
              json.dumps(it.get("genres") or [], ensure_ascii=False), json.dumps(it.get("countries") or [], ensure_ascii=False),
-             int(time.time()), it.get("imdb_id"), it.get("description"), it.get("age_limit"), it.get("duration"),
-             it.get("cover_url"), it.get("logo_url")) for it in items if it.get("kinopoisk_id")]
+             int(time.time()), it.get("imdb_id"), it.get("description"), it.get("age_limit"), it.get("duration"))
+            for it in items if it.get("kinopoisk_id")]
     if not rows:
         return
     with db() as c:
         # keep known values when a newer response lacks them (premieres have no ratings, for example)
         c.executemany(
             """INSERT INTO kp_films(id, name, name_orig, year, type, rating_kp, rating_imdb, genres, countries, updated_at,
-                                   imdb_id, description, age_limit, duration, cover_url, logo_url)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                                   imdb_id, description, age_limit, duration)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                ON CONFLICT(id) DO UPDATE SET
                  name=COALESCE(excluded.name, name), name_orig=COALESCE(excluded.name_orig, name_orig),
                  year=COALESCE(excluded.year, year), type=COALESCE(excluded.type, type),
@@ -491,7 +494,6 @@ def save_kp_films(items: list[dict]):
                  countries=CASE WHEN excluded.countries='[]' THEN countries ELSE excluded.countries END,
                  imdb_id=COALESCE(excluded.imdb_id, imdb_id), description=COALESCE(excluded.description, description),
                  age_limit=COALESCE(excluded.age_limit, age_limit), duration=COALESCE(excluded.duration, duration),
-                 cover_url=COALESCE(excluded.cover_url, cover_url), logo_url=COALESCE(excluded.logo_url, logo_url),
                  updated_at=excluded.updated_at""", rows)
 
 
@@ -581,14 +583,11 @@ def kp_item(f: dict, rank: int) -> dict:
         "rating_imdb": f.get("ratingImdb"),
         "genres": [g.get("genre") for g in f.get("genres") or [] if g.get("genre")],
         "countries": [g.get("country") for g in f.get("countries") or [] if g.get("country")],
-        "poster": f.get("posterUrlPreview"),
         "premiere_ru": f.get("premiereRu"),
         "imdb_id": f.get("imdbId"),
         "description": f.get("description"),
         "age_limit": f.get("ratingAgeLimits"),   # e.g. "age18"
         "duration": f.get("duration"),           # minutes (premieres only)
-        "cover_url": f.get("coverUrl"),
-        "logo_url": f.get("logoUrl"),
     }
 
 

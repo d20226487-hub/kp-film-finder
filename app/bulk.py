@@ -346,7 +346,7 @@ def _query(job_id: str, site: str, q: str):
     on_site += ")"
     inner = (f"SELECT i.*, {on_site} AS on_site, f.name AS kp_name, f.name_orig AS kp_name_orig, f.year AS kp_year, "
              f"f.type AS kp_type, f.rating_kp, f.rating_imdb, f.genres AS kp_genres, f.countries AS kp_countries, "
-             f"f.imdb_id, f.description, f.age_limit, f.duration, f.cover_url, f.logo_url "
+             f"f.imdb_id, f.description, f.age_limit, f.duration "
              f"FROM bulk_items i LEFT JOIN kp_films f ON f.id = i.kinopoisk_id WHERE i.job_id = ?")
     params.append(job_id)
     q = (q or "").strip()
@@ -368,7 +368,7 @@ def _item_out(r, sites: dict) -> dict:
         "kp_type": r["kp_type"], "rating_kp": r["rating_kp"], "rating_imdb": r["rating_imdb"],
         "genres": loads(r["kp_genres"]), "countries": loads(r["kp_countries"]),
         "imdb_id": r["imdb_id"], "description": r["description"], "age_limit": r["age_limit"],
-        "duration": r["duration"], "cover_url": r["cover_url"], "logo_url": r["logo_url"],
+        "duration": r["duration"],
         "error": r["error"], "sites": sites.get(r["kinopoisk_id"], []),
         "vb": None if r["state"] != "done" else {
             "in_db": bool(r["in_db"]), "videos": r["videos"] or 0, "translators": loads(r["translators"]),
@@ -413,7 +413,7 @@ def export_csv(job_id: str, site: str = "", status: str = "", q: str = ""):
         buf = io.StringIO()
         w = csv.writer(buf, delimiter=";")
         w.writerow(["№", "kinopoisk_id", "Название", "Оригинальное название", "Год", "Рейтинг КП", "Рейтинг IMDb",
-                    "Тип", "Жанры", "Страны", "IMDb ID", "Возраст", "Длительность, мин", "Описание", "Обложка", "Логотип",
+                    "Тип", "Жанры", "Страны", "IMDb ID", "Возраст", "Длительность, мин", "Описание",
                     "В базе", "Переводов", "Качество", "Переводы", "Гео-блок", "Наши сайты",
                     "Статус", "Ошибка"])
         yield "﻿" + buf.getvalue()
@@ -427,7 +427,6 @@ def export_csv(job_id: str, site: str = "", status: str = "", q: str = ""):
                             it["rating_kp"] or "", it["rating_imdb"] or "", KP_TYPES.get(it["kp_type"], it["kp_type"] or ""),
                             ", ".join(it["genres"]), ", ".join(it["countries"]),
                             it["imdb_id"] or "", age_label(it["age_limit"]), it["duration"] or "", it["description"] or "",
-                            it["cover_url"] or "", it["logo_url"] or "",
                             "" if not it["vb"] else (1 if vb["in_db"] else 0), vb.get("videos", ""),
                             ", ".join(vb.get("qualities", [])), ", ".join(vb.get("translators", [])),
                             ", ".join(vb.get("blocked", [])), ", ".join(s["site"] for s in it["sites"]),
