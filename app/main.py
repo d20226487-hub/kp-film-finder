@@ -28,6 +28,23 @@ APP_USER = os.getenv("APP_USER", "admin")
 APP_PASSWORD = os.getenv("APP_PASSWORD", "")
 STATIC_DIR = Path(__file__).parent / "static"
 
+
+class _QuietPolling(logging.Filter):
+    """Keeps the access log small: successful health checks and the page's background polling
+    (version check, job progress) are not logged. Real actions and all errors still are."""
+    QUIET = re.compile(r"^/(healthz|api/version|api/bulk|api/bulk/[0-9a-f]+|api/jobs/[0-9a-f]+)$")
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args
+        if isinstance(args, tuple) and len(args) >= 5:
+            method, path, status = args[1], str(args[2]).split("?", 1)[0], args[4]
+            if method == "GET" and self.QUIET.match(path) and str(status).isdigit() and int(status) < 400:
+                return False
+        return True
+
+
+logging.getLogger("uvicorn.access").addFilter(_QuietPolling())
+
 DEFAULT_SETTINGS = {
     "kp_token": "",
     "kp_base_url": "https://kinopoiskapiunofficial.tech",

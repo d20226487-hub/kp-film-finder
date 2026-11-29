@@ -3,6 +3,12 @@
 services:
   kp-gap-finder:
     build: .
+    # container log rotation: at most 3 files x 10 MB, so logs never fill the disk
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     ports:
       - "127.0.0.1:8000:8000"   # this computer only; set APP_PASSWORD to require a login
     environment:

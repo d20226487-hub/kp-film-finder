@@ -1,8 +1,15 @@
 services:
   kp-gap-finder:
     build: .
+    image: kp-gap-finder:latest   # stable name; old builds become <none> and are removed by scripts/deploy.sh
     container_name: kp-gap-finder
     restart: unless-stopped
+    # container log rotation: at most 3 files x 10 MB, so logs never fill the disk
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     environment:
       APP_USER: ${APP_USER:-admin}
       # required: the app is public on the VPS, so compose refuses to start without a password
