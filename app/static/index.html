@@ -93,6 +93,8 @@
   .grid2 label input { width: 100%; }
   #toast { position: fixed; bottom: 20px; right: 20px; background: var(--text); color: var(--bg); padding: 10px 16px; border-radius: 8px; opacity: 0; transition: opacity .2s; pointer-events: none; max-width: 420px; }
   #toast.show { opacity: .95; }
+  .desc { max-width: 520px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; margin-top: 2px; }
+  .kp-extra { margin-top: 2px; }
   .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; margin-bottom: 12px; }
   .seg button { font: inherit; border: 0; background: var(--card); color: var(--muted); padding: 6px 14px; cursor: pointer; }
   .seg button + button { border-left: 1px solid var(--line); }
@@ -693,6 +695,19 @@ const STATUS = {
   broken: {label: 'На сайте, но нет в базе',   cls: 'b-bad',  hint: 'Возможно, плеер не работает'},
   error:  {label: 'Ошибка проверки',           cls: 'b-bad',  hint: ''},
 };
+const ageLabel = (v) => v && String(v).startsWith('age') ? String(v).slice(3) + '+' : (v || '');
+// extra Kinopoisk details under the title: age, duration, IMDb link, cover/logo links, description
+function kpExtras(it) {
+  const bits = [];
+  if (it.age_limit) bits.push(`<span class="badge b-mute">${esc(ageLabel(it.age_limit))}</span>`);
+  if (it.duration) bits.push(`${it.duration} мин`);
+  if (it.imdb_id) bits.push(`<a href="https://www.imdb.com/title/${esc(it.imdb_id)}/" target="_blank" rel="noopener">IMDb ${esc(it.imdb_id)}</a>`);
+  if (it.cover_url) bits.push(`<a href="${esc(it.cover_url)}" target="_blank" rel="noopener">обложка</a>`);
+  if (it.logo_url) bits.push(`<a href="${esc(it.logo_url)}" target="_blank" rel="noopener">логотип</a>`);
+  const line = bits.length ? `<div class="small muted kp-extra">${bits.join(' · ')}</div>` : '';
+  const desc = it.description ? `<div class="small muted desc" title="${esc(it.description)}">${esc(it.description)}</div>` : '';
+  return line + desc;
+}
 const TYPE_LABEL = {FILM: 'Фильм', TV_SERIES: 'Сериал', MINI_SERIES: 'Мини-сериал', TV_SHOW: 'ТВ-шоу', VIDEO: 'Видео'};
 const plural = (n, one, few, many) => { const m10 = n % 10, m100 = n % 100; return m10 === 1 && m100 !== 11 ? one : m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14) ? few : many; };
 function fillResultFilters() {
@@ -753,7 +768,7 @@ function renderResults() {
       <td class="num muted">${it.rank}</td>
       <td>${it.poster ? `<img class="poster" loading="lazy" src="${esc(it.poster)}">` : ''}</td>
       <td><a href="https://www.kinopoisk.ru/film/${it.kinopoisk_id}/" target="_blank" rel="noopener">${esc(it.name || '(без названия)')}</a>
-          <div class="small muted">${it.name_orig && it.name_orig !== it.name ? esc(it.name_orig) + ' · ' : ''}id ${it.kinopoisk_id}${it.genres ? ' · ' + esc(it.genres.slice(0, 3).join(', ')) : ''}${it.countries && it.countries.length ? ' · ' + esc(it.countries.slice(0, 2).join(', ')) : ''}${it.premiere_ru ? ' · премьера ' + esc(it.premiere_ru) : ''}</div></td>
+          <div class="small muted">${it.name_orig && it.name_orig !== it.name ? esc(it.name_orig) + ' · ' : ''}id ${it.kinopoisk_id}${it.genres ? ' · ' + esc(it.genres.slice(0, 3).join(', ')) : ''}${it.countries && it.countries.length ? ' · ' + esc(it.countries.slice(0, 2).join(', ')) : ''}${it.premiere_ru ? ' · премьера ' + esc(it.premiere_ru) : ''}</div>${kpExtras(it)}</td>
       <td class="num">${esc(it.year || '')}</td>
       ${top ? `<td class="num">${it.rating_kp ?? '—'} <span class="muted">/ ${it.rating_imdb ?? '—'}</span></td><td class="small">${esc(TYPE_LABEL[it.kp_type] || it.kp_type || '')}</td>` : ''}
       <td>${dbCell}</td>
@@ -779,9 +794,11 @@ $('#copy-ids').onclick = async () => {
 $('#export-results').onclick = () => {
   const rows = $('#results')._rows || [];
   const head = ['№', 'kinopoisk_id', 'Название', 'Оригинальное название', 'Год', 'Рейтинг КП', 'Рейтинг IMDb', 'Тип', 'Жанры', 'Страны', 'Премьера',
+    'IMDb ID', 'Возраст', 'Длительность, мин', 'Описание', 'Обложка', 'Логотип',
     'В базе', 'Переводов', 'Качество', 'Переводы', 'Гео-блок', 'Наши сайты', 'Статус'];
   const lines = [head].concat(rows.map(it => [it.rank, it.kinopoisk_id, it.name, it.name_orig, it.year, it.rating_kp, it.rating_imdb, TYPE_LABEL[it.kp_type] || it.kp_type,
     (it.genres || []).join(', '), (it.countries || []).join(', '), it.premiere_ru || '',
+    it.imdb_id || '', ageLabel(it.age_limit), it.duration || '', it.description || '', it.cover_url || '', it.logo_url || '',
     it.vb ? (it.vb.in_db ? 1 : 0) : '', it.vb ? it.vb.videos : '', it.vb ? it.vb.qualities.join(', ') : '', it.vb ? it.vb.translators.join(', ') : '',
     it.vb ? it.vb.blocked.join(', ') : '', it.sites.map(s => s.site).join(', '), STATUS[it._st].label]));
   const csv = '﻿' + lines.map(r => r.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(';')).join('\n');
@@ -900,7 +917,7 @@ async function loadBulkResults() {
     return `<tr>
       <td class="num muted">${it.seq}</td>
       <td><a href="https://www.kinopoisk.ru/film/${it.kinopoisk_id}/" target="_blank" rel="noopener">${esc(it.name || '(без названия)')}</a>
-        <div class="small muted">${it.name_orig && it.name_orig !== it.name ? esc(it.name_orig) + ' · ' : ''}id ${it.kinopoisk_id}${it.genres.length ? ' · ' + esc(it.genres.slice(0, 3).join(', ')) : ''}${it.countries.length ? ' · ' + esc(it.countries.slice(0, 2).join(', ')) : ''}${it.rating_kp ? ' · КП ' + it.rating_kp : ''}</div></td>
+        <div class="small muted">${it.name_orig && it.name_orig !== it.name ? esc(it.name_orig) + ' · ' : ''}id ${it.kinopoisk_id}${it.genres.length ? ' · ' + esc(it.genres.slice(0, 3).join(', ')) : ''}${it.countries.length ? ' · ' + esc(it.countries.slice(0, 2).join(', ')) : ''}${it.rating_kp ? ' · КП ' + it.rating_kp : ''}</div>${kpExtras(it)}</td>
       <td class="num">${esc(it.year || '')}</td>
       <td>${dbCell}</td>
       <td><div class="chips">${it.sites.map(s => `<span class="badge b-mute" title="${esc(s.type)}">${esc(s.site)}</span>`).join('') || '<span class="muted">—</span>'}</div></td>
