@@ -700,8 +700,12 @@ def top_key(req: "TopReq") -> Optional[str]:
     return None  # premieres: one request for the whole month, nothing to continue
 
 
-def save_top_progress(key: str, last_page: int, total_pages: Optional[int]):
+def save_top_progress(key: str, start: int, last_page: int, total_pages: Optional[int]):
+    """The stop point means "pages 1..N are checked": a run that jumped ahead (from page 10) must not move it."""
     with db() as c:
+        r = c.execute("SELECT last_page FROM top_progress WHERE key=?", (key,)).fetchone()
+        if start > (r["last_page"] if r else 0) + 1:
+            return
         c.execute("""INSERT INTO top_progress(key, last_page, total_pages, updated_at) VALUES (?,?,?,?)
                      ON CONFLICT(key) DO UPDATE SET last_page=MAX(last_page, excluded.last_page),
                        total_pages=excluded.total_pages, updated_at=excluded.updated_at""",
@@ -772,7 +776,7 @@ async def run_top_job(job: dict, req: "TopReq", use_cache: bool):
             async with VbClient(s) as vb:
                 job["items"] = await check_items(job, vb, s, items, use_cache)
             if last_page:  # only after the video-DB check went through: a stopped run must be repeatable
-                save_top_progress(top_key(req), last_page, total_pages)
+                save_top_progress(top_key(req), start, last_page, total_pages)
         job["status"] = "done"
     except Exception as e:  # noqa: BLE001
         job["status"] = "error"

@@ -70,6 +70,10 @@
   .progress { height: 6px; background: var(--mute-bg); border-radius: 3px; overflow: hidden; margin-top: 10px; }
   .progress > div { height: 100%; background: var(--accent); width: 0; transition: width .3s; }
   .progress.big { height: 12px; border-radius: 6px; }
+  .run-ways { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 12px; margin-top: 14px; }
+  .run-way { border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; }
+  .run-way h3 { font-size: 14px; margin: 0; }
+  .run-way input[type=number] { width: 100px; }
   .stats { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
   .stat { padding: 8px 12px; border-radius: 8px; background: var(--mute-bg); cursor: pointer; border: 1px solid transparent; }
   .stat b { font-size: 18px; display: block; }
@@ -204,17 +208,28 @@
         <label>Год <input id="pr-year" type="number" min="1990" max="2100" style="width:90px"></label>
         <label>Месяц <select id="pr-month"></select></label>
       </div>
-      <div class="row" style="margin-top:12px">
-        <label class="mode-collection mode-filter">Со страницы <input id="top-start" type="number" min="1" value="1" style="width:90px"></label>
-        <label class="mode-collection mode-filter">Страниц (по 20 фильмов) <input id="top-pages" type="number" min="1" max="50" value="5" style="width:90px"></label>
-        <label class="inline"><input id="top-refresh" type="checkbox"> Без кэша</label>
-        <button class="btn primary" id="top-run">Запустить проверку</button>
-        <span class="muted small" id="top-cost"></span>
-      </div>
-      <div class="row hidden" id="top-resume" style="margin-top:10px;align-items:center">
-        <span class="small muted" id="top-resume-text"></span>
-        <button class="btn small" id="top-continue"></button>
-        <button class="btn small" id="top-forget" title="Забыть, где остановились в этом запросе">Начать заново</button>
+      <div class="run-ways">
+        <div class="run-way mode-collection mode-filter" id="way-continue">
+          <h3>Продолжить с места остановки</h3>
+          <div class="small muted" id="top-resume-text"></div>
+          <div class="row">
+            <label>Сколько страниц <input id="top-cont-pages" type="number" min="1" max="50" value="5"></label>
+            <button class="btn primary" id="top-continue">Продолжить</button>
+            <button class="btn" id="top-forget" title="Забыть место остановки этого запроса и начать с 1-й страницы">Сбросить</button>
+          </div>
+          <div class="small muted" id="top-cont-cost"></div>
+        </div>
+        <div class="run-way" id="way-manual">
+          <h3 class="mode-collection mode-filter">Выбрать страницы вручную</h3>
+          <div class="small muted mode-collection mode-filter" id="top-manual-text"></div>
+          <div class="row">
+            <label class="mode-collection mode-filter">Со страницы <input id="top-start" type="number" min="1" value="1"></label>
+            <label class="mode-collection mode-filter">Сколько страниц <input id="top-pages" type="number" min="1" max="50" value="5"></label>
+            <label class="inline"><input id="top-refresh" type="checkbox"> Без кэша</label>
+            <button class="btn primary" id="top-run">Запустить проверку</button>
+          </div>
+          <div class="small muted" id="top-cost"></div>
+        </div>
       </div>
       <div class="hint mode-filter hidden">API Кинопоиска позволяет указать только один жанр и одну страну за запрос и отдаёт не больше 400 фильмов (20 страниц). Сортировки по популярности нет, ближе всего к ней «По числу голосов». Сузить выборку можно фильтрами результатов ниже, они не тратят запросы к API.</div>
       <div id="top-status" class="hint"></div>
@@ -539,13 +554,27 @@ async function loadQuota() {
     <button id="kp-quota-refresh" title="Обновить">↻</button>`;
   $('#kp-quota-refresh').onclick = loadQuota;
 }
+let TOP_PROGRESS, TOP_BUSY = false;
+// one check at a time: both run buttons are locked while any of them works
+function setTopBusy(on) { TOP_BUSY = on; $('#top-run').disabled = $('#top-forget').disabled = on; updateCost(); }
 function updateCost() {
-  const start = Math.max(1, +$('#top-start').value || 1), cap = MODE === 'filter' ? Math.max(1, 21 - start) : 50;
-  const n = MODE === 'premieres' ? 1 : Math.max(1, Math.min(+$('#top-pages').value || 1, cap));
-  const word = n % 10 === 1 && n % 100 !== 11 ? 'запроса' : 'запросов';  // genitive after «до»
-  $('#top-cost').textContent = MODE === 'premieres'
-    ? `≈ 1 запрос к API Кинопоиска (из кэша — бесплатно)`
-    : `до ${n} ${word} к API Кинопоиска (страницы из кэша — бесплатно)`;
+  const cap = MODE === 'filter' ? 20 : 50, start = Math.max(1, +$('#top-start').value || 1);
+  const count = (sel, from) => Math.max(1, Math.min(+$(sel).value || 1, MODE === 'filter' ? Math.max(1, 21 - from) : cap));
+  const cost = (n) => `до ${n} ${n % 10 === 1 && n % 100 !== 11 ? 'запроса' : 'запросов'} к API Кинопоиска (из кэша — бесплатно)`;  // genitive after «до»
+  const range = (from, n) => n > 1 ? `страницы ${from}–${from + n - 1}` : `страница ${from}`;
+  const cap1 = (t) => t[0].toUpperCase() + t.slice(1);
+  $('#top-pages').max = $('#top-cont-pages').max = cap;
+  if (MODE === 'premieres') { $('#top-cost').textContent = '≈ 1 запрос к API Кинопоиска (из кэша — бесплатно)'; return; }
+  const n = count('#top-pages', start);
+  $('#top-manual-text').textContent = `${cap1(range(start, n))}. Таблица результатов заменится.`;
+  $('#top-cost').textContent = cost(n);
+  const p = TOP_PROGRESS, next = p ? p.last_page + 1 : 1;
+  let m = count('#top-cont-pages', next);
+  if (p && p.total_pages) m = Math.min(m, Math.max(1, p.total_pages - p.last_page));
+  const done = !!(p && p.finished);
+  $('#top-continue').textContent = done ? 'Страниц больше нет' : p ? `Продолжить с ${next}-й страницы` : 'Начать с 1-й страницы';
+  $('#top-continue').disabled = done || TOP_BUSY || p === undefined;  // undefined = still being looked up
+  $('#top-cont-cost').textContent = done ? '' : `${cap1(range(next, m))}, ${cost(m)}`;
 }
 
 // ---------------- tabs
@@ -671,8 +700,8 @@ function showResultErrors() {
 async function retryErrors() {
   const ids = failedItems().map(it => it.kinopoisk_id), target = RESULTS;
   if (!ids.length) return;
-  const btn = $('#retry-errors'), run = $('#top-run'), cont = $('#top-continue'), status = $('#top-status');
-  btn.disabled = run.disabled = cont.disabled = true;
+  const btn = $('#retry-errors'), status = $('#top-status');
+  btn.disabled = true; setTopBusy(true);
   btn.textContent = 'Повторяем…';
   $('#retry-box').classList.remove('hidden');
   const draw = makeProgress($('#retry-progress'), $('#retry-status'));
@@ -697,12 +726,12 @@ async function retryErrors() {
       break;
     }
   } catch (e) { status.innerHTML = `<span class="err">${esc(e.message)}</span>`; }
-  finally { btn.disabled = run.disabled = cont.disabled = false; $('#retry-box').classList.add('hidden'); renderResults(); }
+  finally { btn.disabled = false; setTopBusy(false); $('#retry-box').classList.add('hidden'); renderResults(); }
 }
 $('#retry-errors').onclick = retryErrors;
 async function runJob(kind, startPath, body, append = false) {
   const btn = $(`#${kind}-run`), status = $(`#${kind}-status`), prog = $(`#${kind}-progress`);
-  btn.disabled = $('#top-continue').disabled = true; prog.classList.remove('hidden'); status.textContent = 'Запуск…';
+  setTopBusy(true); prog.classList.remove('hidden'); status.textContent = 'Запуск…';
   try {
     const draw = makeProgress(prog, status);
     const {id} = await api(startPath, {method: 'POST', body});
@@ -728,7 +757,7 @@ async function runJob(kind, startPath, body, append = false) {
       }
     }
   } catch (e) { status.innerHTML = `<span class="err">${esc(e.message)}</span>`; return false; }
-  finally { btn.disabled = $('#top-continue').disabled = false; setTimeout(() => prog.classList.add('hidden'), 600); if (kind === 'top') loadQuota(); }
+  finally { setTopBusy(false); setTimeout(() => prog.classList.add('hidden'), 600); if (kind === 'top') loadQuota(); }
 }
 let MODE = 'collection';
 function setMode(m) {
@@ -736,7 +765,6 @@ function setMode(m) {
   document.querySelectorAll('#top-mode button').forEach(b => b.classList.toggle('active', b.dataset.mode === m));
   document.querySelectorAll('#tab-top .mode-collection, #tab-top .mode-filter, #tab-top .mode-premieres')
     .forEach(el => el.classList.toggle('hidden', !el.classList.contains('mode-' + m)));
-  $('#top-pages').max = m === 'filter' ? 20 : 50;
   if (m === 'filter') loadKpFilters();
   updateCost();
   queueTopProgress();
@@ -768,32 +796,29 @@ function topBody() {
 }
 // the same query on another page has the same key
 const topQueryKey = (b) => JSON.stringify({...b, pages: 0, start_page: 0, refresh: 0});
-let RESULTS_QUERY = null, TOP_PROGRESS = null, progressSeq = 0, progressTimer;
+let RESULTS_QUERY = null, progressSeq = 0, progressTimer;
 $('#top-run').onclick = () => runTop(false);
 async function runTop(append) {
   const body = topBody();
-  if (append) body.start_page = TOP_PROGRESS.last_page + 1;
-  const sameQuery = append && RESULTS_QUERY === topQueryKey(body);
+  if (append) Object.assign(body, {start_page: TOP_PROGRESS ? TOP_PROGRESS.last_page + 1 : 1, pages: +$('#top-cont-pages').value || 1, refresh: false});
+  const sameQuery = append && body.start_page > 1 && RESULTS_QUERY === topQueryKey(body);
   if (await runJob('top', '/api/jobs/top', body, sameQuery)) RESULTS_QUERY = topQueryKey(body);
   loadTopProgress();
 }
 // "stopped at page N" for the query currently set in the form
 async function loadTopProgress() {
-  const seq = ++progressSeq, box = $('#top-resume');
+  const seq = ++progressSeq;
   let p = null;
   if (MODE !== 'premieres') { try { p = await api('/api/top/progress', {method: 'POST', body: topBody()}); } catch (e) {} }
   if (seq !== progressSeq) return;  // the form changed meanwhile
   TOP_PROGRESS = p;
-  box.classList.toggle('hidden', !p);
-  if (!p) return;
-  $('#top-resume-text').textContent = `Остановились на странице ${p.last_page}${p.total_pages ? ' из ' + p.total_pages : ''} (${fmtTime(p.updated_at)}).` + (p.finished ? ' Это последняя страница.' : '');
-  const btn = $('#top-continue');
-  btn.classList.toggle('hidden', p.finished);
-  btn.textContent = `Продолжить с ${p.last_page + 1}-й`;
-  btn.disabled = $('#top-run').disabled;
+  $('#top-resume-text').textContent = !p ? 'Этот запрос ещё не запускался с 1-й страницы.'
+    : `Проверены ${p.last_page > 1 ? `страницы 1–${p.last_page}` : 'страница 1'}${p.total_pages ? ' из ' + p.total_pages : ''} (${fmtTime(p.updated_at)}).`.replace('Проверены страница', 'Проверена страница');
+  $('#top-forget').classList.toggle('hidden', !p);
+  updateCost();
 }
 // another query in the form: start from page 1 again and look up where that query stopped
-const queueTopProgress = () => { $('#top-start').value = 1; updateCost(); clearTimeout(progressTimer); progressTimer = setTimeout(loadTopProgress, 250); };
+const queueTopProgress = () => { $('#top-start').value = 1; TOP_PROGRESS = undefined; updateCost(); clearTimeout(progressTimer); progressTimer = setTimeout(loadTopProgress, 250); };
 $('#top-continue').onclick = () => runTop(true);
 $('#top-forget').onclick = async () => {
   try { await api('/api/top/progress/reset', {method: 'POST', body: topBody()}); $('#top-start').value = 1; updateCost(); } catch (e) { toast(e.message); }
@@ -1182,6 +1207,7 @@ $('#add-run').onclick = async () => {
   setMode(mode);
   $('#top-pages').addEventListener('input', updateCost);
   $('#top-start').addEventListener('input', updateCost);
+  $('#top-cont-pages').addEventListener('input', updateCost);
   loadQuota();
 })().catch(e => toast(e.message));
 </script>
