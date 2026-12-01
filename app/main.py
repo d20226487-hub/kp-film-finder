@@ -328,7 +328,9 @@ async def test_settings():
             out["kp"] = {"ok": False, "message": str(e)}
         try:
             r = await vb_lookup(client, s, 326, use_cache=False)  # 326 = The Shawshank Redemption
-            out["vb"] = {"ok": True, "message": f"Видеобаза: подключение работает (тестовый фильм {'найден' if r['in_db'] else 'не найден'})"}
+            out["vb"] = ({"ok": True, "message": "Видеобаза: подключение работает (тестовый фильм найден)"} if r["in_db"] else
+                         {"ok": False, "message": "Видеобаза отвечает, но не нашла тестовый фильм (ID 326), "
+                                                  "проверьте токен и базовый URL"})
         except Exception as e:  # noqa: BLE001
             out["vb"] = {"ok": False, "message": str(e)}
     return out
@@ -415,7 +417,25 @@ def summarize_vb(raw) -> dict:
 
 
 def vb_cache_key(s: dict, kp_id: int) -> str:
-    return f"vb:{s['vb_base_url']}:{kp_id}"
+    # "vb2": entries written before API errors were recognised (old "vb:" prefix) must not be reused
+    return f"vb2:{s['vb_base_url']}:{kp_id}"
+
+
+def vb_parse(r: httpx.Response) -> list:
+    """Video entries from an apivb answer. Only a JSON list is a result ([] = not in the database).
+    The API reports its own errors with HTTP 200 and {"code": 5, "text": "Токен не найден"}."""
+    try:
+        raw = r.json()
+    except ValueError:
+        raise ApiError(f"Видеобаза: ответ не в формате JSON: {r.text[:120]!r}")
+    if isinstance(raw, list):
+        return raw
+    if isinstance(raw, dict):
+        text = str(raw.get("text") or raw.get("error") or raw.get("message") or raw)[:200]
+        code = f" (код {raw['code']})" if "code" in raw else ""
+        err = FatalApiError if "токен" in text.lower() or "token" in text.lower() else ApiError
+        raise err(f"Видеобаза: {text}{code}")
+    raise ApiError(f"Видеобаза: неожиданный ответ: {r.text[:120]!r}")
 
 
 def cache_ttl(s: dict) -> int:
@@ -462,9 +482,7 @@ async def vb_lookup(client: httpx.AsyncClient, s: dict, kp_id: int, use_cache=Tr
     for attempt in range(3):
         try:
             r = await client.get(url, params={"id_kp": kp_id, "token": s["vb_token"]})
-            if r.status_code == 404:
-                raw = []
-            elif r.status_code in (401, 403):
+            if r.status_code in (401, 403):
                 raise FatalApiError(f"Видеобаза: доступ запрещён ({r.status_code}), проверьте токен")
             elif r.status_code == 429 or r.status_code >= 500:
                 last_err = f"Видеобаза: HTTP {r.status_code}"
@@ -473,9 +491,7 @@ async def vb_lookup(client: httpx.AsyncClient, s: dict, kp_id: int, use_cache=Tr
             elif r.status_code >= 400:
                 raise ApiError(f"Видеобаза: HTTP {r.status_code}: {r.text[:200]}")
             else:
-                raw = r.json() if r.text.strip() else []
-                if isinstance(raw, dict) and raw.get("error"):
-                    raise ApiError(f"Видеобаза: {raw.get('error')}")
+                raw = vb_parse(r)
             res = summarize_vb(raw)
             if store:
                 cache_set(key, res)
@@ -559,6 +575,7 @@ async def check_items(job: dict, client: httpx.AsyncClient, s: dict, items: list
     # one cache read and one cache write for the whole list instead of two DB connections per film
     cached = vb_cache_read(s, [it["kinopoisk_id"] for it in items]) if use_cache else {}
     fresh: dict[int, dict] = {}
+    fatal: list[FatalApiError] = []
 
     async def one(it):
         kp_id = it["kinopoisk_id"]
@@ -568,7 +585,11 @@ async def check_items(job: dict, client: httpx.AsyncClient, s: dict, items: list
             return
         async with sem:
             try:
+                if fatal:
+                    return
                 it["vb"] = fresh[kp_id] = await vb_lookup(client, s, kp_id, use_cache=False, store=False)
+            except FatalApiError as e:
+                fatal.append(e)
             except Exception as e:  # noqa: BLE001
                 it["vb"] = None
                 it["vb_error"] = str(e)
@@ -578,6 +599,8 @@ async def check_items(job: dict, client: httpx.AsyncClient, s: dict, items: list
 
     await asyncio.gather(*(one(it) for it in items))
     vb_cache_write(s, fresh)
+    if fatal:
+        raise fatal[0]
     site_map = sites_for([it["kinopoisk_id"] for it in items])
     for it in items:
         it["sites"] = site_map.get(it["kinopoisk_id"], [])
@@ -772,6 +795,36 @@ async def start_top(req: TopReq):
             raise HTTPException(400, "Для премьер укажите год и месяц")
     job = new_job("top")
     spawn(run_top_job(job, req, not req.refresh))
+    return {"id": job["id"]}
+
+
+class RetryReq(BaseModel):
+    ids: list[int]
+
+
+RETRY_CONCURRENCY = 2  # the video DB answers 503 under load, so failed films are re-asked gently
+
+
+async def run_retry_job(job: dict, ids: list[int]):
+    s = get_settings()
+    s["concurrency"] = str(min(RETRY_CONCURRENCY, max(1, int(s.get("concurrency") or 5))))
+    try:
+        async with httpx.AsyncClient(timeout=25) as client:
+            job["items"] = await check_items(job, client, s, [{"kinopoisk_id": i} for i in ids], use_cache=True)
+        job["status"] = "done"
+    except Exception as e:  # noqa: BLE001
+        job["status"] = "error"
+        job["errors"].insert(0, str(e))
+
+
+@app.post("/api/jobs/retry")
+async def start_retry(req: RetryReq):
+    """Re-checks the given films in the video DB only: no Kinopoisk requests."""
+    ids = list(dict.fromkeys(i for i in req.ids if i > 0))
+    if not ids or len(ids) > 1000:
+        raise HTTPException(400, "Укажите от 1 до 1000 фильмов")
+    job = new_job("retry")
+    spawn(run_retry_job(job, ids))
     return {"id": job["id"]}
 
 

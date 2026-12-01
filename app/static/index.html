@@ -69,6 +69,7 @@
   .hint { font-size: 12px; color: var(--muted); margin-top: 8px; }
   .progress { height: 6px; background: var(--mute-bg); border-radius: 3px; overflow: hidden; margin-top: 10px; }
   .progress > div { height: 100%; background: var(--accent); width: 0; transition: width .3s; }
+  .progress.big { height: 12px; border-radius: 6px; }
   .stats { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
   .stat { padding: 8px 12px; border-radius: 8px; background: var(--mute-bg); cursor: pointer; border: 1px solid transparent; }
   .stat b { font-size: 18px; display: block; }
@@ -211,7 +212,7 @@
       </div>
       <div class="hint mode-filter hidden">API Кинопоиска позволяет указать только один жанр и одну страну за запрос и отдаёт не больше 400 фильмов (20 страниц). Сортировки по популярности нет, ближе всего к ней «По числу голосов». Сузить выборку можно фильтрами результатов ниже, они не тратят запросы к API.</div>
       <div id="top-status" class="hint"></div>
-      <div class="progress hidden" id="top-progress"><div></div></div>
+      <div class="progress big hidden" id="top-progress" role="progressbar" aria-label="Ход проверки" aria-valuemin="0" aria-valuemax="100"><div></div></div>
     </div>
   </section>
 
@@ -281,7 +282,12 @@
     <div class="row" style="margin-bottom:12px">
       <button class="btn" id="export-results">Экспорт CSV</button>
       <button class="btn" id="copy-ids">Копировать ID</button>
+      <button class="btn hidden" id="retry-errors" title="Повторно запросить видеобазу только для фильмов с ошибкой. Запросы к Кинопоиску не тратятся."></button>
       <span class="muted small" id="f-count"></span>
+    </div>
+    <div id="retry-box" class="hidden" style="margin-bottom:12px">
+      <div class="hint" id="retry-status" style="margin:0"></div>
+      <div class="progress big" id="retry-progress" role="progressbar" aria-label="Ход повторной проверки" aria-valuemin="0" aria-valuemax="100"><div></div></div>
     </div>
     <div class="table-wrap"><table id="res-table"><thead></thead><tbody></tbody></table></div>
     <div id="res-errors" class="hint err"></div>
@@ -617,22 +623,74 @@ async function deleteSite(site) {
 $('#sites-q').oninput = renderSitesTable;
 
 // ---------------- jobs
+// draws a job's progress: bar + "stage: done / total · % · speed · time left"; speed is measured per stage
+function makeProgress(bar, label) {
+  let stage = null, t0 = 0, done0 = 0;
+  bar.firstElementChild.style.width = '0%';
+  return (j) => {
+    if (j.stage !== stage || j.done < done0) { stage = j.stage; t0 = Date.now(); done0 = j.done; }
+    const pct = j.total ? Math.min(100, Math.floor(j.done / j.total * 100)) : 0;
+    bar.firstElementChild.style.width = pct + '%';
+    bar.setAttribute('aria-valuenow', pct);
+    const sec = (Date.now() - t0) / 1000, speed = sec >= 2 ? (j.done - done0) / sec : 0;
+    label.textContent = `${j.stage || 'Запуск'}: ${fmtNum(j.done)} / ${fmtNum(j.total)} · ${pct}%`
+      + (speed > 0 ? ` · ${speed.toFixed(1).replace('.', ',')}/с` + (j.done < j.total ? ` · осталось ≈ ${fmtDur(Math.ceil((j.total - j.done) / speed))}` : '') : '');
+  };
+}
+const failedItems = () => RESULTS.filter(it => it.vb_error);
+function showResultErrors() {
+  const f = failedItems();
+  $('#res-errors').textContent = f.slice(0, 20).map(it => `${it.kinopoisk_id}: ${it.vb_error}`).join('\n') + (f.length > 20 ? `\n…и ещё ${f.length - 20}` : '');
+}
+// re-ask the video DB only for films whose lookup failed; results of the other films stay as they are
+async function retryErrors() {
+  const ids = failedItems().map(it => it.kinopoisk_id), target = RESULTS;
+  if (!ids.length) return;
+  const btn = $('#retry-errors'), run = $('#top-run'), status = $('#top-status');
+  btn.disabled = run.disabled = true;
+  btn.textContent = 'Повторяем…';
+  $('#retry-box').classList.remove('hidden');
+  const draw = makeProgress($('#retry-progress'), $('#retry-status'));
+  try {
+    const {id} = await api('/api/jobs/retry', {method: 'POST', body: {ids}});
+    while (true) {
+      await new Promise(r => setTimeout(r, 800));
+      const j = await api('/api/jobs/' + id);
+      draw(j);
+      if (j.status === 'error') throw new Error(j.errors[0]);
+      if (j.status !== 'done') continue;
+      if (RESULTS !== target) return;  // another check replaced the results meanwhile
+      const byId = new Map(j.items.map(x => [x.kinopoisk_id, x]));
+      RESULTS.forEach(it => {
+        const x = byId.get(it.kinopoisk_id);
+        if (x) { it.vb = x.vb; it.vb_error = x.vb_error; it.sites = x.sites; }
+      });
+      const left = failedItems().length;
+      status.textContent = `Повторная проверка: исправлено ${ids.length - left} из ${ids.length}.` + (left ? ` Ошибок осталось: ${left}. Видеобаза может быть перегружена, повторите чуть позже.` : '');
+      if (STATUS_FILTER === 'error' && !left) STATUS_FILTER = 'all';
+      showResultErrors();
+      break;
+    }
+  } catch (e) { status.innerHTML = `<span class="err">${esc(e.message)}</span>`; }
+  finally { btn.disabled = run.disabled = false; $('#retry-box').classList.add('hidden'); renderResults(); }
+}
+$('#retry-errors').onclick = retryErrors;
 async function runJob(kind, startPath, body) {
   const btn = $(`#${kind}-run`), status = $(`#${kind}-status`), prog = $(`#${kind}-progress`);
   btn.disabled = true; prog.classList.remove('hidden'); status.textContent = 'Запуск…';
   try {
+    const draw = makeProgress(prog, status);
     const {id} = await api(startPath, {method: 'POST', body});
     while (true) {
       await new Promise(r => setTimeout(r, 800));
       const j = await api('/api/jobs/' + id);
-      const pct = j.total ? Math.round(j.done / j.total * 100) : 0;
-      prog.firstElementChild.style.width = pct + '%';
-      status.textContent = `${j.stage}: ${j.done}/${j.total}`;
+      draw(j);
       if (j.status === 'error') throw new Error(j.errors[0]);
       if (j.status === 'done') {
         RESULTS = j.items; RES_KIND = kind; STATUS_FILTER = 'all'; fillResultFilters();
-        status.textContent = `Готово: проверено фильмов: ${j.items.length}.` + (j.errors.length ? ` Ошибок проверки: ${j.errors.length}, подробности ниже.` : '');
-        $('#res-errors').textContent = j.errors.join('\n');
+        const failed = failedItems().length;
+        status.textContent = `Готово: проверено фильмов: ${j.items.length}.` + (failed ? ` Ошибок проверки: ${failed}, подробности ниже.` : '');
+        showResultErrors();
         // place results under the active tab
         $(`#tab-${kind}`).after($('#results'));
         $('#results').classList.remove('hidden');
@@ -774,6 +832,9 @@ function renderResults() {
   }).join('') || `<tr><td colspan="${cols.length}" class="muted">Ничего не найдено.</td></tr>`;
   $('#results')._rows = rows;
   $('#f-count').textContent = `Показано ${rows.length} из ${RESULTS.length}`;
+  const failed = failedItems().length, retryBtn = $('#retry-errors');
+  retryBtn.classList.toggle('hidden', !failed);
+  if (!retryBtn.disabled) retryBtn.textContent = `Повторить ошибки (${failed})`;
 }
 $('#f-site').onchange = renderResults;
 $('#f-q').oninput = renderResults;
