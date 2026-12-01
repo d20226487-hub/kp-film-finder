@@ -23,6 +23,8 @@ from fastapi.openapi.docs import get_swagger_ui_html
 from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel
 
+from app.soax import SoaxConfigError, VbClient
+
 DB_PATH = os.getenv("DB_PATH", str(Path(__file__).resolve().parent.parent / "data" / "app.db"))
 APP_USER = os.getenv("APP_USER", "admin")
 APP_PASSWORD = os.getenv("APP_PASSWORD", "")
@@ -55,8 +57,16 @@ DEFAULT_SETTINGS = {
     "extra3_label": "Примечание",
     "cache_hours": "24",
     "concurrency": "5",
+    # optional SOAX proxy, video database only (app/soax.py)
+    "soax_enabled": "0",
+    "soax_key": "",
+    "soax_format": "current",
+    "soax_package_id": "",
+    "soax_country": "kz",
+    "soax_host": "proxy.soax.com",
+    "soax_port": "",
 }
-SECRET_KEYS = {"kp_token", "vb_token"}
+SECRET_KEYS = {"kp_token", "vb_token", "soax_key"}
 
 # Collection types from kinopoiskapiunofficial.tech /api/v2.2/films/collections
 COLLECTIONS = [
@@ -131,11 +141,23 @@ def db():
         conn.close()
 
 
+def clean_base_url(value: str, default: str) -> str:
+    """Base URL as the app needs it: "apivb.com", "https://apivb.com/api/videos.json?id_kp=1&token=x"
+    and similar pasted endpoint links all become "https://apivb.com" (the app adds the API path itself)."""
+    v = re.split(r"[?#]", (value or "").strip(), maxsplit=1)[0]
+    if v and "://" not in v:
+        v = "https://" + v
+    v = re.sub(r"(?<=[^/])/(api|documentation)(/.*)?$", "", v)
+    return v.rstrip("/") or default
+
+
 def get_settings() -> dict:
     s = dict(DEFAULT_SETTINGS)
     with db() as c:
         for r in c.execute("SELECT key, value FROM settings"):
             s[r["key"]] = r["value"]
+    for k in ("kp_base_url", "vb_base_url"):
+        s[k] = clean_base_url(s[k], DEFAULT_SETTINGS[k])  # also repairs values saved before this check existed
     return s
 
 
@@ -298,6 +320,7 @@ def read_settings():
     out = {k: (mask(v) if k in SECRET_KEYS else v) for k, v in s.items()}
     out["kp_token_set"] = bool(s["kp_token"])
     out["vb_token_set"] = bool(s["vb_token"])
+    out["soax_key_set"] = bool(s["soax_key"])
     return out
 
 
@@ -311,7 +334,7 @@ def write_settings(payload: dict):
             if k in SECRET_KEYS and (v == "" or v.startswith("•")):
                 continue  # empty / masked value = keep existing token
             if k.endswith("_base_url"):
-                v = v.rstrip("/") or DEFAULT_SETTINGS[k]
+                v = clean_base_url(v, DEFAULT_SETTINGS[k])
             c.execute("INSERT OR REPLACE INTO settings(key, value) VALUES (?,?)", (k, v))
     return read_settings()
 
@@ -320,15 +343,16 @@ def write_settings(payload: dict):
 async def test_settings():
     s = get_settings()
     out = {}
-    async with httpx.AsyncClient(timeout=20) as client:
+    async with httpx.AsyncClient(timeout=20) as client, VbClient(s) as vb:
         try:
             await kp_fetch_page(client, s, "TOP_POPULAR_ALL", 1, use_cache=False)
             out["kp"] = {"ok": True, "message": "API Кинопоиска: подключение работает"}
         except Exception as e:  # noqa: BLE001
             out["kp"] = {"ok": False, "message": str(e)}
         try:
-            r = await vb_lookup(client, s, 326, use_cache=False)  # 326 = The Shawshank Redemption
-            out["vb"] = ({"ok": True, "message": "Видеобаза: подключение работает (тестовый фильм найден)"} if r["in_db"] else
+            r = await vb_lookup(vb, s, 326, use_cache=False)  # 326 = The Shawshank Redemption
+            how = f"через SOAX, {s['soax_country'].upper()}" if vb.via_soax else "напрямую"
+            out["vb"] = ({"ok": True, "message": f"Видеобаза: подключение работает {how} (тестовый фильм найден)"} if r["in_db"] else
                          {"ok": False, "message": "Видеобаза отвечает, но не нашла тестовый фильм (ID 326), "
                                                   "проверьте токен и базовый URL"})
         except Exception as e:  # noqa: BLE001
@@ -469,7 +493,7 @@ def vb_cache_write(s: dict, results: dict[int, dict]):
                       [(vb_cache_key(s, k), json.dumps(v, ensure_ascii=False), now) for k, v in results.items()])
 
 
-async def vb_lookup(client: httpx.AsyncClient, s: dict, kp_id: int, use_cache=True, store=True) -> dict:
+async def vb_lookup(vb: VbClient, s: dict, kp_id: int, use_cache=True, store=True) -> dict:
     """store=False: caller writes the cache itself (bulk jobs do it once per batch)."""
     if not s["vb_token"]:
         raise FatalApiError("Не указан токен видеобазы (Настройки)")
@@ -481,6 +505,10 @@ async def vb_lookup(client: httpx.AsyncClient, s: dict, kp_id: int, use_cache=Tr
     last_err = None
     for attempt in range(3):
         try:
+            client = vb.current()
+        except SoaxConfigError as e:
+            raise FatalApiError(f"Прокси SOAX: {e} (Настройки)")
+        try:
             r = await client.get(url, params={"id_kp": kp_id, "token": s["vb_token"]})
             if r.status_code in (401, 403):
                 raise FatalApiError(f"Видеобаза: доступ запрещён ({r.status_code}), проверьте токен")
@@ -488,6 +516,10 @@ async def vb_lookup(client: httpx.AsyncClient, s: dict, kp_id: int, use_cache=Tr
                 last_err = f"Видеобаза: HTTP {r.status_code}"
                 await asyncio.sleep(1.5 * (attempt + 1))
                 continue
+            elif r.status_code == 404 or 300 <= r.status_code < 400:
+                raise FatalApiError(f"Видеобаза: HTTP {r.status_code} по адресу {url}. Если базовый URL в настройках верный "
+                                    f"(обычно {DEFAULT_SETTINGS['vb_base_url']}), видеобаза, вероятно, не пускает IP "
+                                    + ("прокси: попробуйте другую страну SOAX" if vb.via_soax else "этого сервера: включите прокси SOAX в настройках"))
             elif r.status_code >= 400:
                 raise ApiError(f"Видеобаза: HTTP {r.status_code}: {r.text[:200]}")
             else:
@@ -497,7 +529,13 @@ async def vb_lookup(client: httpx.AsyncClient, s: dict, kp_id: int, use_cache=Tr
                 cache_set(key, res)
             return res
         except httpx.HTTPError as e:
-            last_err = f"Видеобаза: {type(e).__name__}"
+            if isinstance(e, httpx.ProxyError) and re.match(r"(401|402|403|407)\b", str(e)):
+                # the proxy itself refused us: wrong key / package, or no traffic left
+                raise FatalApiError(f"Прокси SOAX отклонил подключение ({e}). Проверьте ключ, формат и остаток трафика")
+            last_err = f"{'Прокси SOAX' if vb.via_soax else 'Видеобаза'}: {type(e).__name__}"
+            if isinstance(e, httpx.ProxyError):
+                last_err += f" ({e})"
+            vb.rotate(client)
             await asyncio.sleep(1.5 * (attempt + 1))
     raise ApiError(last_err or "Видеобаза: неизвестная ошибка")
 
@@ -566,7 +604,7 @@ def new_job(kind: str) -> dict:
     return job
 
 
-async def check_items(job: dict, client: httpx.AsyncClient, s: dict, items: list[dict], use_cache: bool):
+async def check_items(job: dict, vb: VbClient, s: dict, items: list[dict], use_cache: bool):
     """items: [{kinopoisk_id, ...kp fields}] -> fills vb + sites."""
     job["stage"] = "Проверка по видеобазе"
     job["total"] = len(items)
@@ -587,7 +625,7 @@ async def check_items(job: dict, client: httpx.AsyncClient, s: dict, items: list
             try:
                 if fatal:
                     return
-                it["vb"] = fresh[kp_id] = await vb_lookup(client, s, kp_id, use_cache=False, store=False)
+                it["vb"] = fresh[kp_id] = await vb_lookup(vb, s, kp_id, use_cache=False, store=False)
             except FatalApiError as e:
                 fatal.append(e)
             except Exception as e:  # noqa: BLE001
@@ -671,7 +709,8 @@ async def run_top_job(job: dict, req: "TopReq", use_cache: bool):
                     if p >= int(data.get("totalPages") or pages):
                         break
             save_kp_films(items)
-            job["items"] = await check_items(job, client, s, items, use_cache)
+            async with VbClient(s) as vb:
+                job["items"] = await check_items(job, vb, s, items, use_cache)
         job["status"] = "done"
     except Exception as e:  # noqa: BLE001
         job["status"] = "error"
@@ -809,8 +848,8 @@ async def run_retry_job(job: dict, ids: list[int]):
     s = get_settings()
     s["concurrency"] = str(min(RETRY_CONCURRENCY, max(1, int(s.get("concurrency") or 5))))
     try:
-        async with httpx.AsyncClient(timeout=25) as client:
-            job["items"] = await check_items(job, client, s, [{"kinopoisk_id": i} for i in ids], use_cache=True)
+        async with VbClient(s) as vb:
+            job["items"] = await check_items(job, vb, s, [{"kinopoisk_id": i} for i in ids], use_cache=True)
         job["status"] = "done"
     except Exception as e:  # noqa: BLE001
         job["status"] = "error"

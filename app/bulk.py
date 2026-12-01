@@ -16,11 +16,11 @@ import time
 import uuid
 from typing import Optional
 
-import httpx
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import PlainTextResponse, StreamingResponse
 from pydantic import BaseModel
 
+from app.soax import VbClient
 from app.main import FatalApiError, db, fold, get_settings, sites_for, vb_cache_read, vb_cache_write, vb_lookup
 
 log = logging.getLogger("bulk")
@@ -28,6 +28,7 @@ router = APIRouter()
 
 MAX_IDS = 1_000_000
 BATCH = 100
+BATCHES_PER_CLIENT = 10
 PAGE_MAX = 500
 
 SCHEMA = """
@@ -98,76 +99,85 @@ async def _worker():
 
 
 async def _process(job_id: str):
-    async with httpx.AsyncClient(timeout=25) as client:
-        while True:
-            s = get_settings()  # re-read each batch: token / concurrency changes apply mid-job
-            with db() as c:
-                job = c.execute("SELECT status, refresh FROM bulk_jobs WHERE id=?", (job_id,)).fetchone()
-                if not job or job["status"] != "running":
-                    return
-                rows = c.execute(
-                    "SELECT seq, kinopoisk_id FROM bulk_items WHERE job_id=? AND state='pending' ORDER BY seq LIMIT ?",
-                    (job_id, BATCH)).fetchall()
-            if not rows:
-                with db() as c:
-                    c.execute("UPDATE bulk_jobs SET status='done', finished_at=?, message=NULL "
-                              "WHERE id=? AND status='running'", (int(time.time()), job_id))
+    while True:
+        # settings are re-read every BATCHES_PER_CLIENT batches, so token / proxy / concurrency changes apply mid-job
+        s = get_settings()
+        async with VbClient(s) as vb:
+            if not await _process_some(job_id, s, vb):
                 return
 
-            sem = asyncio.Semaphore(max(1, int(s.get("concurrency") or 5)))
-            # cache: one read and one write per batch instead of two connections per film
-            cached = {} if job["refresh"] else vb_cache_read(s, [r["kinopoisk_id"] for r in rows])
-            fresh = {}
 
-            async def one(seq, kp_id):
-                if kp_id in cached:
-                    return seq, cached[kp_id], None
-                async with sem:
-                    try:
-                        res = await vb_lookup(client, s, kp_id, use_cache=False, store=False)
-                        fresh[kp_id] = res
-                        return seq, res, None
-                    except FatalApiError as e:
-                        return seq, None, e
-                    except Exception as e:  # noqa: BLE001
-                        return seq, None, str(e)
-
-            t0 = time.monotonic()
-            results = await asyncio.gather(*(one(r["seq"], r["kinopoisk_id"]) for r in rows))
-            spent = time.monotonic() - t0
-
-            fatal = next((err for _, _, err in results if isinstance(err, FatalApiError)), None)
-            if fatal:
-                with db() as c:
-                    c.execute("UPDATE bulk_jobs SET status='error', message=? WHERE id=?", (str(fatal), job_id))
-                return
-
-            ok_rows, err_rows, in_db = [], [], 0
-            for seq, res, err in results:
-                if err is not None:
-                    err_rows.append((str(err)[:300], job_id, seq))
-                    continue
-                in_db += 1 if res["in_db"] else 0
-                ok_rows.append((
-                    1 if res["in_db"] else 0, res["videos"], res.get("title_ru") or res.get("title_en"),
-                    str(res["year"]) if res.get("year") else None, res.get("kind"),
-                    json.dumps(res["translators"], ensure_ascii=False), json.dumps(res["qualities"]),
-                    json.dumps(res["blocked"]), res.get("last_update"), job_id, seq,
-                ))
-            vb_cache_write(s, fresh)
+async def _process_some(job_id: str, s: dict, vb: VbClient) -> bool:
+    """Runs a few batches over one connection; False when the job has nothing more to do now."""
+    for _ in range(BATCHES_PER_CLIENT):
+        with db() as c:
+            job = c.execute("SELECT status, refresh FROM bulk_jobs WHERE id=?", (job_id,)).fetchone()
+            if not job or job["status"] != "running":
+                return False
+            rows = c.execute(
+                "SELECT seq, kinopoisk_id FROM bulk_items WHERE job_id=? AND state='pending' ORDER BY seq LIMIT ?",
+                (job_id, BATCH)).fetchall()
+        if not rows:
             with db() as c:
-                c.executemany(
-                    "UPDATE bulk_items SET state='done', in_db=?, videos=?, title=?, year=?, kind=?, translators=?, "
-                    "qualities=?, blocked=?, last_update=?, error=NULL WHERE job_id=? AND seq=?", ok_rows)
-                c.executemany("UPDATE bulk_items SET state='error', error=? WHERE job_id=? AND seq=?", err_rows)
-                c.execute("UPDATE bulk_jobs SET done=done+?, in_db=in_db+?, errors=errors+?, active_seconds=active_seconds+? "
-                          "WHERE id=?", (len(rows), in_db, len(err_rows), spent, job_id))
-                # the video DB looks down: a whole batch failed -> pause instead of burning through the list
-                if len(err_rows) == len(rows) and len(rows) >= 20:
-                    c.execute("UPDATE bulk_jobs SET status='paused', message=? WHERE id=? AND status='running'",
-                              (f"Приостановлено: вся последняя пачка ({len(rows)}) завершилась ошибкой. "
-                               f"Пример: {err_rows[0][0]}", job_id))
-            await asyncio.sleep(0)  # let API requests in between batches
+                c.execute("UPDATE bulk_jobs SET status='done', finished_at=?, message=NULL "
+                          "WHERE id=? AND status='running'", (int(time.time()), job_id))
+            return False
+
+        sem = asyncio.Semaphore(max(1, int(s.get("concurrency") or 5)))
+        # cache: one read and one write per batch instead of two connections per film
+        cached = {} if job["refresh"] else vb_cache_read(s, [r["kinopoisk_id"] for r in rows])
+        fresh = {}
+
+        async def one(seq, kp_id):
+            if kp_id in cached:
+                return seq, cached[kp_id], None
+            async with sem:
+                try:
+                    res = await vb_lookup(vb, s, kp_id, use_cache=False, store=False)
+                    fresh[kp_id] = res
+                    return seq, res, None
+                except FatalApiError as e:
+                    return seq, None, e
+                except Exception as e:  # noqa: BLE001
+                    return seq, None, str(e)
+
+        t0 = time.monotonic()
+        results = await asyncio.gather(*(one(r["seq"], r["kinopoisk_id"]) for r in rows))
+        spent = time.monotonic() - t0
+
+        fatal = next((err for _, _, err in results if isinstance(err, FatalApiError)), None)
+        if fatal:
+            with db() as c:
+                c.execute("UPDATE bulk_jobs SET status='error', message=? WHERE id=?", (str(fatal), job_id))
+            return False
+
+        ok_rows, err_rows, in_db = [], [], 0
+        for seq, res, err in results:
+            if err is not None:
+                err_rows.append((str(err)[:300], job_id, seq))
+                continue
+            in_db += 1 if res["in_db"] else 0
+            ok_rows.append((
+                1 if res["in_db"] else 0, res["videos"], res.get("title_ru") or res.get("title_en"),
+                str(res["year"]) if res.get("year") else None, res.get("kind"),
+                json.dumps(res["translators"], ensure_ascii=False), json.dumps(res["qualities"]),
+                json.dumps(res["blocked"]), res.get("last_update"), job_id, seq,
+            ))
+        vb_cache_write(s, fresh)
+        with db() as c:
+            c.executemany(
+                "UPDATE bulk_items SET state='done', in_db=?, videos=?, title=?, year=?, kind=?, translators=?, "
+                "qualities=?, blocked=?, last_update=?, error=NULL WHERE job_id=? AND seq=?", ok_rows)
+            c.executemany("UPDATE bulk_items SET state='error', error=? WHERE job_id=? AND seq=?", err_rows)
+            c.execute("UPDATE bulk_jobs SET done=done+?, in_db=in_db+?, errors=errors+?, active_seconds=active_seconds+? "
+                      "WHERE id=?", (len(rows), in_db, len(err_rows), spent, job_id))
+            # the video DB looks down: a whole batch failed -> pause instead of burning through the list
+            if len(err_rows) == len(rows) and len(rows) >= 20:
+                c.execute("UPDATE bulk_jobs SET status='paused', message=? WHERE id=? AND status='running'",
+                          (f"Приостановлено: вся последняя пачка ({len(rows)}) завершилась ошибкой. "
+                           f"Пример: {err_rows[0][0]}", job_id))
+        await asyncio.sleep(0)  # let API requests in between batches
+    return True
 
 
 # ---------------------------------------------------------------- jobs API
