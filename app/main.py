@@ -113,7 +113,7 @@ def init_db():
             CREATE TABLE IF NOT EXISTS kp_films (
                 id INTEGER PRIMARY KEY, name TEXT, name_orig TEXT, year TEXT, type TEXT,
                 rating_kp REAL, rating_imdb REAL, genres TEXT, countries TEXT, updated_at INTEGER,
-                imdb_id TEXT, description TEXT, age_limit TEXT, duration INTEGER
+                imdb_id TEXT, description TEXT, age_limit TEXT, duration INTEGER, poster_small TEXT, poster_url TEXT
             );
             -- where each Top query stopped, so the next run can continue from the following page
             CREATE TABLE IF NOT EXISTS top_progress (
@@ -241,8 +241,9 @@ def api_reference():
     return get_swagger_ui_html(openapi_url="/api/openapi.json", title="KP Gap Finder — API")
 
 
-KP_FILM_EXTRA_COLUMNS = {"imdb_id": "TEXT", "description": "TEXT", "age_limit": "TEXT", "duration": "INTEGER"}
-KP_FILM_DROPPED_COLUMNS = ("cover_url", "logo_url")  # image links are not kept
+KP_FILM_EXTRA_COLUMNS = {"imdb_id": "TEXT", "description": "TEXT", "age_limit": "TEXT", "duration": "INTEGER",
+                         "poster_small": "TEXT", "poster_url": "TEXT"}
+KP_FILM_DROPPED_COLUMNS = ("cover_url", "logo_url")  # of the images, only poster links are kept (for CSV)
 
 
 @app.on_event("startup")
@@ -256,6 +257,8 @@ def _startup():
         for col in KP_FILM_DROPPED_COLUMNS:
             if col in have:
                 c.execute(f"ALTER TABLE kp_films DROP COLUMN {col}")
+        for col in ("poster_small", "poster_url"):  # placeholders stored before poster_link() existed
+            c.execute(f"UPDATE kp_films SET {col}=NULL WHERE {col} LIKE '%no-poster%'")
     backfill_kp_films(force=bool(missing))
 
 
@@ -552,7 +555,8 @@ def save_kp_films(items: list[dict]):
     rows = [(it["kinopoisk_id"], it.get("name"), it.get("name_orig"), str(it["year"]) if it.get("year") else None,
              it.get("kp_type"), it.get("rating_kp"), it.get("rating_imdb"),
              json.dumps(it.get("genres") or [], ensure_ascii=False), json.dumps(it.get("countries") or [], ensure_ascii=False),
-             int(time.time()), it.get("imdb_id"), it.get("description"), it.get("age_limit"), it.get("duration"))
+             int(time.time()), it.get("imdb_id"), it.get("description"), it.get("age_limit"), it.get("duration"),
+             it.get("poster_small"), it.get("poster_url"))
             for it in items if it.get("kinopoisk_id")]
     if not rows:
         return
@@ -560,8 +564,8 @@ def save_kp_films(items: list[dict]):
         # keep known values when a newer response lacks them (premieres have no ratings, for example)
         c.executemany(
             """INSERT INTO kp_films(id, name, name_orig, year, type, rating_kp, rating_imdb, genres, countries, updated_at,
-                                   imdb_id, description, age_limit, duration)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                                   imdb_id, description, age_limit, duration, poster_small, poster_url)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                ON CONFLICT(id) DO UPDATE SET
                  name=COALESCE(excluded.name, name), name_orig=COALESCE(excluded.name_orig, name_orig),
                  year=COALESCE(excluded.year, year), type=COALESCE(excluded.type, type),
@@ -570,6 +574,7 @@ def save_kp_films(items: list[dict]):
                  countries=CASE WHEN excluded.countries='[]' THEN countries ELSE excluded.countries END,
                  imdb_id=COALESCE(excluded.imdb_id, imdb_id), description=COALESCE(excluded.description, description),
                  age_limit=COALESCE(excluded.age_limit, age_limit), duration=COALESCE(excluded.duration, duration),
+                 poster_small=COALESCE(excluded.poster_small, poster_small), poster_url=COALESCE(excluded.poster_url, poster_url),
                  updated_at=excluded.updated_at""", rows)
 
 
@@ -654,6 +659,11 @@ async def check_items(job: dict, vb: VbClient, s: dict, items: list[dict], use_c
     return items
 
 
+def poster_link(url: Optional[str]) -> Optional[str]:
+    """Films without a poster get a link to .../no-poster.png, which is a 404: treat it as no link."""
+    return None if not url or "no-poster" in url else url
+
+
 def kp_item(f: dict, rank: int) -> dict:
     return {
         "rank": rank,
@@ -667,6 +677,8 @@ def kp_item(f: dict, rank: int) -> dict:
         "genres": [g.get("genre") for g in f.get("genres") or [] if g.get("genre")],
         "countries": [g.get("country") for g in f.get("countries") or [] if g.get("country")],
         "premiere_ru": f.get("premiereRu"),
+        "poster_small": poster_link(f.get("posterUrlPreview")),
+        "poster_url": poster_link(f.get("posterUrl")),
         "imdb_id": f.get("imdbId"),
         "description": f.get("description"),
         "age_limit": f.get("ratingAgeLimits"),   # e.g. "age18"

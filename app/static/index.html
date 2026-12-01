@@ -916,11 +916,11 @@ $('#copy-ids').onclick = async () => {
 $('#export-results').onclick = () => {
   const rows = $('#results')._rows || [];
   const head = ['№', 'kinopoisk_id', 'Название', 'Оригинальное название', 'Год', 'Рейтинг КП', 'Рейтинг IMDb', 'Тип', 'Жанры', 'Страны', 'Премьера',
-    'IMDb ID', 'Возраст', 'Длительность, мин', 'Описание',
+    'IMDb ID', 'Возраст', 'Длительность, мин', 'Описание', 'Постер (малый)', 'Постер',
     'В базе', 'Переводов', 'Качество', 'Переводы', 'Гео-блок', 'Наши сайты', 'Статус'];
   const lines = [head].concat(rows.map(it => [it.rank, it.kinopoisk_id, it.name, it.name_orig, it.year, it.rating_kp, it.rating_imdb, TYPE_LABEL[it.kp_type] || it.kp_type,
     (it.genres || []).join(', '), (it.countries || []).join(', '), it.premiere_ru || '',
-    it.imdb_id || '', ageLabel(it.age_limit), it.duration || '', it.description || '',
+    it.imdb_id || '', ageLabel(it.age_limit), it.duration || '', it.description || '', it.poster_small || '', it.poster_url || '',
     it.vb ? (it.vb.in_db ? 1 : 0) : '', it.vb ? it.vb.videos : '', it.vb ? it.vb.qualities.join(', ') : '', it.vb ? it.vb.translators.join(', ') : '',
     it.vb ? it.vb.blocked.join(', ') : '', it.sites.map(s => s.site).join(', '), STATUS[it._st].label]));
   const csv = '﻿' + lines.map(r => r.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(';')).join('\n');
