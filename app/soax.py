@@ -1,7 +1,7 @@
 """Optional SOAX proxy for video-database requests (Kinopoisk always goes direct).
 
 SOAX routes by the proxy USERNAME; the package key is the password. Same two formats as Serp Monitor:
-    current (port 1337): network-mob-country-kz-session-ab12-onerror-fail
+    current (port 1337): network-res-country-kz-session-ab12-onerror-fail   (res = residential, mob = mobile)
     legacy  (port 5000): package-123-country-kz-sessionid-ab12-sessionlength-600
 
 A session id pins one exit IP, and `onerror-fail` makes a dead node fail instead of being swapped silently.
@@ -14,8 +14,15 @@ import secrets
 import httpx
 
 FORMATS = {"current": 1337, "legacy": 5000}
+NETWORKS = {"res": "резидентные", "mob": "мобильные"}  # current format; in the legacy one the package decides
 DEFAULT_HOST = "proxy.soax.com"
 SESSION_SECONDS = 600  # legacy format only
+
+
+def label(s: dict) -> str:
+    """"SOAX, KZ, резидентные" for messages."""
+    kind = "" if s.get("soax_format") == "legacy" else f", {NETWORKS.get(s.get('soax_network') or 'res', '?')}"
+    return f"SOAX, {(s.get('soax_country') or '').upper()}{kind}"
 
 
 class SoaxConfigError(Exception):
@@ -33,6 +40,9 @@ def proxy_for(s: dict) -> httpx.Proxy:
     package = (s.get("soax_package_id") or "").strip()
     if not key:
         raise SoaxConfigError("не указан ключ пакета")
+    network = s.get("soax_network") or "res"
+    if network not in NETWORKS:
+        raise SoaxConfigError("неизвестный тип IP")
     if fmt not in FORMATS:
         raise SoaxConfigError("неизвестный формат подключения")
     if not re.fullmatch(r"[a-z]{2}", country):
@@ -43,7 +53,7 @@ def proxy_for(s: dict) -> httpx.Proxy:
             raise SoaxConfigError("для старого формата нужен ID пакета")
         user = f"package-{package}-country-{country}-sessionid-{session}-sessionlength-{SESSION_SECONDS}"
     else:
-        user = f"network-mob-country-{country}-session-{session}-onerror-fail"
+        user = f"network-{network}-country-{country}-session-{session}-onerror-fail"
     host = re.sub(r"^\w+://", "", (s.get("soax_host") or "").strip()).strip("/") or DEFAULT_HOST
     port = (s.get("soax_port") or "").strip() or str(FORMATS[fmt])
     if not re.fullmatch(r"[A-Za-z0-9.-]+", host) or not port.isdigit() or not 0 < int(port) < 65536:

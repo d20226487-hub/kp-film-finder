@@ -23,7 +23,7 @@ from fastapi.openapi.docs import get_swagger_ui_html
 from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel
 
-from app.soax import SoaxConfigError, VbClient
+from app.soax import SoaxConfigError, VbClient, label as soax_label
 
 DB_PATH = os.getenv("DB_PATH", str(Path(__file__).resolve().parent.parent / "data" / "app.db"))
 APP_USER = os.getenv("APP_USER", "admin")
@@ -61,6 +61,7 @@ DEFAULT_SETTINGS = {
     "soax_enabled": "0",
     "soax_key": "",
     "soax_format": "current",
+    "soax_network": "res",
     "soax_package_id": "",
     "soax_country": "kz",
     "soax_host": "proxy.soax.com",
@@ -351,7 +352,7 @@ async def test_settings():
             out["kp"] = {"ok": False, "message": str(e)}
         try:
             r = await vb_lookup(vb, s, 326, use_cache=False)  # 326 = The Shawshank Redemption
-            how = f"через SOAX, {s['soax_country'].upper()}" if vb.via_soax else "напрямую"
+            how = f"через {soax_label(s)}" if vb.via_soax else "напрямую"
             out["vb"] = ({"ok": True, "message": f"Видеобаза: подключение работает {how} (тестовый фильм найден)"} if r["in_db"] else
                          {"ok": False, "message": "Видеобаза отвечает, но не нашла тестовый фильм (ID 326), "
                                                   "проверьте токен и базовый URL"})

@@ -365,6 +365,7 @@
       <div class="grid2">
         <label>Ключ пакета (пароль прокси) <input id="s-soax_key" type="password" autocomplete="off"></label>
         <label>Страна, 2 буквы (kz, ru, de…) <input id="s-soax_country" maxlength="2"></label>
+        <label>Тип IP (в старом формате задаёт пакет) <select id="s-soax_network"><option value="res">Резидентные</option><option value="mob">Мобильные</option></select></label>
         <label>Формат подключения <select id="s-soax_format"><option value="current">Текущий (порт 1337)</option><option value="legacy">Старый (порт 5000)</option></select></label>
         <label>ID пакета (только для старого формата) <input id="s-soax_package_id"></label>
         <label>Хост <input id="s-soax_host" placeholder="proxy.soax.com"></label>
@@ -553,7 +554,7 @@ function showTab(tab) {
 
 // ---------------- settings
 const SETTINGS_KEYS = ['kp_token', 'kp_base_url', 'vb_token', 'vb_base_url', 'extra1_label', 'extra2_label', 'extra3_label', 'cache_hours', 'concurrency',
-  'soax_key', 'soax_format', 'soax_package_id', 'soax_country', 'soax_host', 'soax_port'];
+  'soax_key', 'soax_network', 'soax_format', 'soax_package_id', 'soax_country', 'soax_host', 'soax_port'];
 async function loadSettings() {
   SETTINGS = await api('/api/settings');
   for (const k of SETTINGS_KEYS)
