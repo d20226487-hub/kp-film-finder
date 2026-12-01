@@ -115,6 +115,10 @@ def init_db():
                 rating_kp REAL, rating_imdb REAL, genres TEXT, countries TEXT, updated_at INTEGER,
                 imdb_id TEXT, description TEXT, age_limit TEXT, duration INTEGER
             );
+            -- where each Top query stopped, so the next run can continue from the following page
+            CREATE TABLE IF NOT EXISTS top_progress (
+                key TEXT PRIMARY KEY, last_page INTEGER NOT NULL, total_pages INTEGER, updated_at INTEGER NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS kp_usage (day TEXT, endpoint TEXT, count INTEGER NOT NULL DEFAULT 0,
                                                  PRIMARY KEY (day, endpoint));
             UPDATE settings SET value='Название' WHERE key='extra2_label' AND value='Title';
@@ -670,18 +674,42 @@ def kp_item(f: dict, rank: int) -> dict:
     }
 
 
+FILTER_MAX_PAGE = 20       # /api/v2.2/films returns at most 400 films
+MAX_PAGES_PER_RUN = 50
+
+
+def top_key(req: "TopReq") -> Optional[str]:
+    """Identifies a paged Top query whatever the page, so its stop point can be remembered."""
+    if req.mode == "collection":
+        return f"collection:{req.collection}"
+    if req.mode == "filter":
+        return "filter:" + json.dumps([req.type, req.order, req.genre, req.country, req.rating_from, req.rating_to,
+                                       req.year_from, req.year_to, (req.keyword or "").strip().casefold()], ensure_ascii=False)
+    return None  # premieres: one request for the whole month, nothing to continue
+
+
+def save_top_progress(key: str, last_page: int, total_pages: Optional[int]):
+    with db() as c:
+        c.execute("""INSERT INTO top_progress(key, last_page, total_pages, updated_at) VALUES (?,?,?,?)
+                     ON CONFLICT(key) DO UPDATE SET last_page=MAX(last_page, excluded.last_page),
+                       total_pages=excluded.total_pages, updated_at=excluded.updated_at""",
+                  (key, last_page, total_pages, int(time.time())))
+
+
 async def run_top_job(job: dict, req: "TopReq", use_cache: bool):
     s = get_settings()
     try:
         async with httpx.AsyncClient(timeout=25) as client:
             items, seen = [], set()
 
-            def add(raw_items):
-                for f in raw_items or []:
+            def add(raw_items, before=0):
+                for n, f in enumerate(raw_items or [], before + 1):  # n = position in Kinopoisk's own list
                     kid = f.get("kinopoiskId")
                     if kid and kid not in seen:
                         seen.add(kid)
-                        items.append(kp_item(f, len(items) + 1))
+                        items.append(kp_item(f, n))
+
+            last_page, total_pages = None, None
 
             if req.mode == "premieres":
                 job["stage"] = "Загрузка премьер Кинопоиска"
@@ -691,27 +719,48 @@ async def run_top_job(job: dict, req: "TopReq", use_cache: bool):
                 add(data.get("items"))
                 job["done"] = 1
             else:
-                pages = max(1, min(req.pages, 20 if req.mode == "filter" else 50))
+                start = max(1, req.start_page)
+                pages = max(1, min(req.pages, FILTER_MAX_PAGE if req.mode == "filter" else MAX_PAGES_PER_RUN))
+                if req.mode == "filter":
+                    if start > FILTER_MAX_PAGE:
+                        raise ApiError(f"API Кинопоиска отдаёт не больше {FILTER_MAX_PAGE} страниц фильтра")
+                    pages = min(pages, FILTER_MAX_PAGE - start + 1)
                 job["stage"] = "Загрузка " + ("результатов фильтра" if req.mode == "filter" else "подборки") + " Кинопоиска"
                 job["total"] = pages
-                for p in range(1, pages + 1):
-                    if req.mode == "filter":
-                        params = {
-                            "type": req.type, "order": req.order, "genres": req.genre, "countries": req.country,
-                            "ratingFrom": req.rating_from, "ratingTo": req.rating_to,
-                            "yearFrom": req.year_from, "yearTo": req.year_to, "keyword": (req.keyword or "").strip(),
-                            "page": p,
-                        }
-                        data = await kp_get(client, s, "/api/v2.2/films", params, use_cache)
-                    else:
-                        data = await kp_fetch_page(client, s, req.collection, p, use_cache=use_cache)
-                    add(data.get("items"))
-                    job["done"] = p
-                    if p >= int(data.get("totalPages") or pages):
+                for p in range(start, start + pages):
+                    try:
+                        if req.mode == "filter":
+                            params = {
+                                "type": req.type, "order": req.order, "genres": req.genre, "countries": req.country,
+                                "ratingFrom": req.rating_from, "ratingTo": req.rating_to,
+                                "yearFrom": req.year_from, "yearTo": req.year_to, "keyword": (req.keyword or "").strip(),
+                                "page": p,
+                            }
+                            data = await kp_get(client, s, "/api/v2.2/films", params, use_cache)
+                        else:
+                            data = await kp_fetch_page(client, s, req.collection, p, use_cache=use_cache)
+                    except ApiError as e:
+                        if p == start:
+                            raise
+                        # e.g. the daily quota ran out midway: check what is loaded, continue from this page next time
+                        loaded = f"страница {start}" if p - 1 == start else f"страницы {start}–{p - 1}"
+                        job["note"] = f"Загружено: {loaded}, дальше ошибка: {e}"
+                        break
+                    total_pages = int(data.get("totalPages") or 0) or total_pages
+                    if not data.get("items"):
+                        if p == start:
+                            raise ApiError("На этой странице фильмов нет" + (f": всего страниц {total_pages}" if total_pages else ""))
+                        break
+                    last_page = p
+                    add(data["items"], (p - 1) * 20)
+                    job["done"] = p - start + 1
+                    if total_pages and p >= total_pages:
                         break
             save_kp_films(items)
             async with VbClient(s) as vb:
                 job["items"] = await check_items(job, vb, s, items, use_cache)
+            if last_page:  # only after the video-DB check went through: a stopped run must be repeatable
+                save_top_progress(top_key(req), last_page, total_pages)
         job["status"] = "done"
     except Exception as e:  # noqa: BLE001
         job["status"] = "error"
@@ -726,6 +775,7 @@ class TopReq(BaseModel):
     mode: str = "collection"  # collection | filter | premieres
     collection: str = "TOP_POPULAR_ALL"
     pages: int = 5
+    start_page: int = 1
     refresh: bool = False
     # filter mode (/api/v2.2/films): one genre + one country max, 400 results max
     type: str = "ALL"
@@ -836,6 +886,26 @@ async def start_top(req: TopReq):
     job = new_job("top")
     spawn(run_top_job(job, req, not req.refresh))
     return {"id": job["id"]}
+
+
+@app.post("/api/top/progress")
+def top_progress(req: TopReq):
+    """Where this query stopped last time (null = never run, or not paged)."""
+    with db() as c:
+        r = c.execute("SELECT last_page, total_pages, updated_at FROM top_progress WHERE key=?", (top_key(req),)).fetchone()
+    if not r:
+        return None
+    total = r["total_pages"]
+    if req.mode == "filter":
+        total = min(total or FILTER_MAX_PAGE, FILTER_MAX_PAGE)
+    return {"last_page": r["last_page"], "total_pages": total, "updated_at": r["updated_at"],
+            "finished": bool(total and r["last_page"] >= total)}
+
+
+@app.post("/api/top/progress/reset")
+def top_progress_reset(req: TopReq):
+    with db() as c:
+        return {"deleted": c.execute("DELETE FROM top_progress WHERE key=?", (top_key(req),)).rowcount}
 
 
 class RetryReq(BaseModel):

@@ -205,10 +205,16 @@
         <label>Месяц <select id="pr-month"></select></label>
       </div>
       <div class="row" style="margin-top:12px">
+        <label class="mode-collection mode-filter">Со страницы <input id="top-start" type="number" min="1" value="1" style="width:90px"></label>
         <label class="mode-collection mode-filter">Страниц (по 20 фильмов) <input id="top-pages" type="number" min="1" max="50" value="5" style="width:90px"></label>
         <label class="inline"><input id="top-refresh" type="checkbox"> Без кэша</label>
         <button class="btn primary" id="top-run">Запустить проверку</button>
         <span class="muted small" id="top-cost"></span>
+      </div>
+      <div class="row hidden" id="top-resume" style="margin-top:10px;align-items:center">
+        <span class="small muted" id="top-resume-text"></span>
+        <button class="btn small" id="top-continue"></button>
+        <button class="btn small" id="top-forget" title="Забыть, где остановились в этом запросе">Начать заново</button>
       </div>
       <div class="hint mode-filter hidden">API Кинопоиска позволяет указать только один жанр и одну страну за запрос и отдаёт не больше 400 фильмов (20 страниц). Сортировки по популярности нет, ближе всего к ней «По числу голосов». Сузить выборку можно фильтрами результатов ниже, они не тратят запросы к API.</div>
       <div id="top-status" class="hint"></div>
@@ -534,7 +540,8 @@ async function loadQuota() {
   $('#kp-quota-refresh').onclick = loadQuota;
 }
 function updateCost() {
-  const n = MODE === 'premieres' ? 1 : Math.max(1, Math.min(+$('#top-pages').value || 1, MODE === 'filter' ? 20 : 50));
+  const start = Math.max(1, +$('#top-start').value || 1), cap = MODE === 'filter' ? Math.max(1, 21 - start) : 50;
+  const n = MODE === 'premieres' ? 1 : Math.max(1, Math.min(+$('#top-pages').value || 1, cap));
   const word = n % 10 === 1 && n % 100 !== 11 ? 'запроса' : 'запросов';  // genitive after «до»
   $('#top-cost').textContent = MODE === 'premieres'
     ? `≈ 1 запрос к API Кинопоиска (из кэша — бесплатно)`
@@ -664,8 +671,8 @@ function showResultErrors() {
 async function retryErrors() {
   const ids = failedItems().map(it => it.kinopoisk_id), target = RESULTS;
   if (!ids.length) return;
-  const btn = $('#retry-errors'), run = $('#top-run'), status = $('#top-status');
-  btn.disabled = run.disabled = true;
+  const btn = $('#retry-errors'), run = $('#top-run'), cont = $('#top-continue'), status = $('#top-status');
+  btn.disabled = run.disabled = cont.disabled = true;
   btn.textContent = 'Повторяем…';
   $('#retry-box').classList.remove('hidden');
   const draw = makeProgress($('#retry-progress'), $('#retry-status'));
@@ -690,12 +697,12 @@ async function retryErrors() {
       break;
     }
   } catch (e) { status.innerHTML = `<span class="err">${esc(e.message)}</span>`; }
-  finally { btn.disabled = run.disabled = false; $('#retry-box').classList.add('hidden'); renderResults(); }
+  finally { btn.disabled = run.disabled = cont.disabled = false; $('#retry-box').classList.add('hidden'); renderResults(); }
 }
 $('#retry-errors').onclick = retryErrors;
-async function runJob(kind, startPath, body) {
+async function runJob(kind, startPath, body, append = false) {
   const btn = $(`#${kind}-run`), status = $(`#${kind}-status`), prog = $(`#${kind}-progress`);
-  btn.disabled = true; prog.classList.remove('hidden'); status.textContent = 'Запуск…';
+  btn.disabled = $('#top-continue').disabled = true; prog.classList.remove('hidden'); status.textContent = 'Запуск…';
   try {
     const draw = makeProgress(prog, status);
     const {id} = await api(startPath, {method: 'POST', body});
@@ -705,19 +712,23 @@ async function runJob(kind, startPath, body) {
       draw(j);
       if (j.status === 'error') throw new Error(j.errors[0]);
       if (j.status === 'done') {
-        RESULTS = j.items; RES_KIND = kind; STATUS_FILTER = 'all'; fillResultFilters();
+        const known = new Set(append ? RESULTS.map(it => it.kinopoisk_id) : []);
+        const added = j.items.filter(it => !known.has(it.kinopoisk_id));
+        RESULTS = append ? RESULTS.concat(added) : j.items;
+        RES_KIND = kind; STATUS_FILTER = append ? STATUS_FILTER : 'all'; fillResultFilters();
         const failed = failedItems().length;
-        status.textContent = `Готово: проверено фильмов: ${j.items.length}.` + (failed ? ` Ошибок проверки: ${failed}, подробности ниже.` : '');
+        status.textContent = (append ? `Готово: добавлено фильмов: ${added.length}, всего в таблице: ${RESULTS.length}.` : `Готово: проверено фильмов: ${j.items.length}.`)
+          + (j.note ? ' ' + j.note + '.' : '') + (failed ? ` Ошибок проверки: ${failed}, подробности ниже.` : '');
         showResultErrors();
         // place results under the active tab
         $(`#tab-${kind}`).after($('#results'));
         $('#results').classList.remove('hidden');
         renderResults();
-        break;
+        return true;
       }
     }
-  } catch (e) { status.innerHTML = `<span class="err">${esc(e.message)}</span>`; }
-  finally { btn.disabled = false; setTimeout(() => prog.classList.add('hidden'), 600); if (kind === 'top') loadQuota(); }
+  } catch (e) { status.innerHTML = `<span class="err">${esc(e.message)}</span>`; return false; }
+  finally { btn.disabled = $('#top-continue').disabled = false; setTimeout(() => prog.classList.add('hidden'), 600); if (kind === 'top') loadQuota(); }
 }
 let MODE = 'collection';
 function setMode(m) {
@@ -728,6 +739,7 @@ function setMode(m) {
   $('#top-pages').max = m === 'filter' ? 20 : 50;
   if (m === 'filter') loadKpFilters();
   updateCost();
+  queueTopProgress();
   try { localStorage.setItem('mode', m); } catch (e) {}
 }
 document.querySelectorAll('#top-mode button').forEach(b => b.onclick = () => setMode(b.dataset.mode));
@@ -744,16 +756,51 @@ async function loadKpFilters() {
   } catch (e) { toast('Не удалось загрузить жанры и страны: ' + e.message); }
 }
 const numOrNull = (sel) => { const v = $(sel).value.trim(); return v === '' ? null : +v; };
-$('#top-run').onclick = () => {
-  const body = {mode: MODE, pages: +$('#top-pages').value || 1, refresh: $('#top-refresh').checked};
+function topBody() {
+  const body = {mode: MODE, start_page: MODE === 'premieres' ? 1 : Math.max(1, +$('#top-start').value || 1), pages: +$('#top-pages').value || 1, refresh: $('#top-refresh').checked};
   if (MODE === 'collection') body.collection = $('#top-collection').value;
   if (MODE === 'filter') Object.assign(body, {
     type: $('#fl-type').value, order: $('#fl-order').value, genre: numOrNull('#fl-genre'), country: numOrNull('#fl-country'),
     rating_from: numOrNull('#fl-rfrom'), rating_to: numOrNull('#fl-rto'), year_from: numOrNull('#fl-yfrom'), year_to: numOrNull('#fl-yto'),
     keyword: $('#fl-keyword').value.trim() || null});
   if (MODE === 'premieres') Object.assign(body, {year: numOrNull('#pr-year'), month: $('#pr-month').value});
-  runJob('top', '/api/jobs/top', body);
+  return body;
+}
+// the same query on another page has the same key
+const topQueryKey = (b) => JSON.stringify({...b, pages: 0, start_page: 0, refresh: 0});
+let RESULTS_QUERY = null, TOP_PROGRESS = null, progressSeq = 0, progressTimer;
+$('#top-run').onclick = () => runTop(false);
+async function runTop(append) {
+  const body = topBody();
+  if (append) body.start_page = TOP_PROGRESS.last_page + 1;
+  const sameQuery = append && RESULTS_QUERY === topQueryKey(body);
+  if (await runJob('top', '/api/jobs/top', body, sameQuery)) RESULTS_QUERY = topQueryKey(body);
+  loadTopProgress();
+}
+// "stopped at page N" for the query currently set in the form
+async function loadTopProgress() {
+  const seq = ++progressSeq, box = $('#top-resume');
+  let p = null;
+  if (MODE !== 'premieres') { try { p = await api('/api/top/progress', {method: 'POST', body: topBody()}); } catch (e) {} }
+  if (seq !== progressSeq) return;  // the form changed meanwhile
+  TOP_PROGRESS = p;
+  box.classList.toggle('hidden', !p);
+  if (!p) return;
+  $('#top-resume-text').textContent = `Остановились на странице ${p.last_page}${p.total_pages ? ' из ' + p.total_pages : ''} (${fmtTime(p.updated_at)}).` + (p.finished ? ' Это последняя страница.' : '');
+  const btn = $('#top-continue');
+  btn.classList.toggle('hidden', p.finished);
+  btn.textContent = `Продолжить с ${p.last_page + 1}-й`;
+  btn.disabled = $('#top-run').disabled;
+}
+// another query in the form: start from page 1 again and look up where that query stopped
+const queueTopProgress = () => { $('#top-start').value = 1; updateCost(); clearTimeout(progressTimer); progressTimer = setTimeout(loadTopProgress, 250); };
+$('#top-continue').onclick = () => runTop(true);
+$('#top-forget').onclick = async () => {
+  try { await api('/api/top/progress/reset', {method: 'POST', body: topBody()}); $('#top-start').value = 1; updateCost(); } catch (e) { toast(e.message); }
+  loadTopProgress();
 };
+['#top-collection', '#fl-type', '#fl-genre', '#fl-country', '#fl-order'].forEach(s => $(s).addEventListener('change', queueTopProgress));
+['#fl-rfrom', '#fl-rto', '#fl-yfrom', '#fl-yto', '#fl-keyword'].forEach(s => $(s).addEventListener('input', queueTopProgress));
 
 // ---------------- results
 function statusOf(it) {
@@ -1134,6 +1181,7 @@ $('#add-run').onclick = async () => {
   showTab(tab);
   setMode(mode);
   $('#top-pages').addEventListener('input', updateCost);
+  $('#top-start').addEventListener('input', updateCost);
   loadQuota();
 })().catch(e => toast(e.message));
 </script>
