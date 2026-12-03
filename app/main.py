@@ -263,6 +263,12 @@ def _startup():
                 c.execute(f"ALTER TABLE kp_films DROP COLUMN {col}")
         for col in ("poster_small", "poster_url"):  # placeholders stored before poster_link() existed
             c.execute(f"UPDATE kp_films SET {col}=NULL WHERE {col} LIKE '%no-poster%'")
+        # countries stored before COUNTRY_ALIASES existed: rewrite them with our sites' names
+        for fid, cn in c.execute("SELECT id, countries FROM kp_films WHERE countries IS NOT NULL").fetchall():
+            old = json.loads(cn or "[]")
+            new = site_countries(old)
+            if new != old:
+                c.execute("UPDATE kp_films SET countries=? WHERE id=?", (json.dumps(new, ensure_ascii=False), fid))
     backfill_kp_films(force=bool(missing))
 
 
@@ -725,6 +731,26 @@ async def check_items(job: dict, vb: VbClient, s: dict, items: list[dict], use_c
     return items
 
 
+# Kinopoisk uses newer names for some countries; our sites (and their exports) use these instead
+COUNTRY_ALIASES = {
+    "Белоруссия": "Беларусь",
+    "Киргизия": "Кыргызстан",
+    "Эсватини": "Свазиленд",
+    "Северная Македония": "Македония",
+    "Кот-д’Ивуар": "Берег Слоновой кости",
+}
+
+
+def site_countries(names) -> list[str]:
+    """Country names as our sites spell them: aliases replaced, stray spaces trimmed, no duplicates."""
+    out: list[str] = []
+    for n in names:
+        n = COUNTRY_ALIASES.get(str(n).strip(), str(n).strip())
+        if n and n not in out:
+            out.append(n)
+    return out
+
+
 def poster_link(url: Optional[str]) -> Optional[str]:
     """Films without a poster get a link to .../no-poster.png, which is a 404: treat it as no link."""
     return None if not url or "no-poster" in url else url
@@ -741,7 +767,7 @@ def kp_item(f: dict, rank: int) -> dict:
         "rating_kp": f.get("ratingKinopoisk"),
         "rating_imdb": f.get("ratingImdb"),
         "genres": [g.get("genre") for g in f.get("genres") or [] if g.get("genre")],
-        "countries": [g.get("country") for g in f.get("countries") or [] if g.get("country")],
+        "countries": site_countries(g.get("country") for g in f.get("countries") or [] if g.get("country")),
         "premiere_ru": f.get("premiereRu"),
         "poster_small": poster_link(f.get("posterUrlPreview")),
         "poster_url": poster_link(f.get("posterUrl")),
@@ -779,7 +805,7 @@ def pk_item(f: dict, rank: int) -> dict:
         "rating_kp": rating(r.get("kp")),
         "rating_imdb": rating(r.get("imdb")),
         "genres": [g.get("name") for g in f.get("genres") or [] if g.get("name")],
-        "countries": [c.get("name") for c in f.get("countries") or [] if c.get("name")],
+        "countries": site_countries(c.get("name") for c in f.get("countries") or [] if c.get("name")),
         "premiere_ru": premiere_ru,
         "poster_small": poster_link(poster.get("previewUrl")),
         "poster_url": poster_link(poster.get("url")),
