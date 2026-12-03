@@ -53,7 +53,7 @@
   nav button { background: none; border: 0; border-bottom: 2px solid transparent; padding: 16px 12px; color: var(--muted); font: inherit; cursor: pointer; white-space: nowrap; }
   nav button.active { color: var(--text); border-bottom-color: var(--accent); font-weight: 600; }
   main { max-width: 1400px; margin: 0 auto; padding: 20px; }
-  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px; margin-bottom: 16px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px; margin-bottom: 100px; }
   .card h2 { font-size: 15px; margin: 0 0 12px; }
   .row { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end; }
   label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
@@ -145,6 +145,14 @@
   .combo { position: relative; }
   .combo .combo-native { display: none; }
   .combo input { width: 190px; padding-right: 26px; }
+  .saved-table { width: 100%; border-collapse: collapse; }
+  .saved-table th, .saved-table td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+  .saved-table th.num, .saved-table td.num { text-align: right; }
+  .saved-table tr.current td { background: var(--mute-bg); }
+  .saved-table .nowrap { white-space: nowrap; }
+  .saved-table .btn { padding: 3px 9px; font-size: 12px; }
+  .mode-collection .combo input { width: 340px; max-width: 70vw; }
+  .mode-collection .combo-list { max-width: 480px; }
   .combo::after { content: '▾'; position: absolute; right: 9px; bottom: 8px; color: var(--muted); pointer-events: none; font-size: 12px; }
   .combo-list { position: absolute; top: calc(100% + 4px); left: 0; min-width: 100%; width: max-content; max-width: 320px; max-height: 280px; overflow-y: auto;
     background: var(--card); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,.15); z-index: 30; padding: 4px; }
@@ -181,16 +189,17 @@
 <main>
   <!-- ============ TOP ============ -->
   <section id="tab-top">
-    <div class="card">
+    <div class="card" id="top-card">
       <h2>Фильмы Кинопоиска → есть в видеобазе? → уже на наших сайтах?</h2>
-      <div class="quota" id="kp-quota">Запросы к API Кинопоиска: загрузка…</div>
       <div class="seg" id="top-mode">
         <button data-mode="collection" class="active">Подборки</button>
         <button data-mode="filter">Фильтр</button>
         <button data-mode="premieres">Премьеры</button>
       </div>
       <div class="row mode-collection">
-        <label>Подборка <select id="top-collection"></select></label>
+        <label>Категория <select id="top-category"><option value="">Все категории</option></select></label>
+        <label>Подборка <select id="top-collection"><option value="">начните вводить название</option></select></label>
+        <span class="small muted" id="top-collection-info"></span>
       </div>
       <div class="row mode-filter hidden">
         <label>Тип <select id="fl-type">
@@ -231,9 +240,25 @@
           <div class="small muted" id="top-cost"></div>
         </div>
       </div>
-      <div class="hint mode-filter hidden">API Кинопоиска позволяет указать только один жанр и одну страну за запрос и отдаёт не больше 400 фильмов (20 страниц). Сортировки по популярности нет, ближе всего к ней «По числу голосов». Сузить выборку можно фильтрами результатов ниже, они не тратят запросы к API.</div>
+      <div class="hint mode-collection">Подборки берутся из ПоискКино (poiskkino.dev): около 300 подборок Кинопоиска в категориях. Фильмы подборки идут по 250 на страницу и отсортированы по числу голосов КП; одна страница — один запрос. Бесплатный тариф: 200 запросов в сутки и только первые 10 страниц (2 500 фильмов) подборки.</div>
+      <div class="hint mode-filter hidden">API Кинопоиска позволяет указать только один жанр и одну страну за запрос и отдаёт не больше 100 фильмов (5 страниц) — даже если подходит больше. Сортировки по популярности нет, ближе всего к ней «По числу голосов». Сузить выборку можно фильтрами результатов ниже, они не тратят запросы к API.</div>
       <div id="top-status" class="hint"></div>
       <div class="progress big hidden" id="top-progress" role="progressbar" aria-label="Ход проверки" aria-valuemin="0" aria-valuemax="100"><div></div></div>
+    </div>
+    <div class="card" id="saved-card">
+      <h2>Сохранённые проверки</h2>
+      <div class="small muted" style="margin-bottom:10px">Каждая проверка в «Топ фильмов» сохраняется сама: её можно открыть в таблице или скачать CSV в любой момент. «Продолжить» дописывает фильмы в ту же сохранённую проверку. Проверки хранятся, пока вы их не удалите (✕).</div>
+      <div id="saved-list" class="small muted">Загрузка…</div>
+      <div class="row hidden" id="saved-pager" style="margin-top:10px">
+        <button class="btn" id="saved-prev">‹ Назад</button>
+        <span id="saved-page" class="muted"></span>
+        <button class="btn" id="saved-next">Далее ›</button>
+      </div>
+    </div>
+    <div class="card">
+      <h2>Запросы к API</h2>
+      <div class="quota" id="kp-quota">Запросы к API Кинопоиска: загрузка…</div>
+      <div class="quota" id="pk-quota" style="margin-bottom:0"></div>
     </div>
   </section>
 
@@ -311,6 +336,11 @@
       <div class="progress big" id="retry-progress" role="progressbar" aria-label="Ход повторной проверки" aria-valuemin="0" aria-valuemax="100"><div></div></div>
     </div>
     <div class="table-wrap"><table id="res-table"><thead></thead><tbody></tbody></table></div>
+    <div class="row hidden" id="res-pager" style="margin-top:10px">
+      <button class="btn" id="res-prev">‹ Назад</button>
+      <span id="res-page" class="muted"></span>
+      <button class="btn" id="res-next">Далее ›</button>
+    </div>
     <div id="res-errors" class="hint err"></div>
   </section>
 
@@ -375,6 +405,8 @@
       <div class="grid2">
         <label>Токен API Кинопоиска (kinopoiskapiunofficial.tech) <input id="s-kp_token" type="password" autocomplete="off"></label>
         <label>Базовый URL API Кинопоиска <input id="s-kp_base_url"></label>
+        <label>Токен ПоискКино (poiskkino.dev, для подборок) <input id="s-pk_token" type="password" autocomplete="off"></label>
+        <label>Базовый URL ПоискКино <input id="s-pk_base_url"></label>
         <label>Токен видеобазы (apivb) <input id="s-vb_token" type="password" autocomplete="off"></label>
         <label>Базовый URL видеобазы <input id="s-vb_base_url"></label>
       </div>
@@ -423,6 +455,9 @@
 const $ = (s) => document.querySelector(s);
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let SETTINGS = {}, RESULTS = [], RES_KIND = 'top', STATUS_FILTER = 'all', SORT = {key: 'rank', dir: 1};
+// results table paging: only the visible rows are paged; counts, export and «Копировать ID» use the whole set
+const RES_PER_PAGE = 100;
+let RES_PAGE = 0, RES_SIG = '';
 let ENT_OFFSET = 0; const ENT_LIMIT = 100;
 
 async function api(path, opts = {}) {
@@ -516,7 +551,7 @@ function makeCombo(sel) {
   sync();
 }
 const syncCombos = () => COMBOS.forEach(s => s._combo.sync());
-['#fl-genre', '#fl-country', '#f-genre', '#f-country', '#f-site', '#ent-site', '#bf-site'].forEach(id => makeCombo($(id)));
+['#top-collection', '#fl-genre', '#fl-country', '#f-genre', '#f-country', '#f-site', '#ent-site', '#bf-site'].forEach(id => makeCombo($(id)));
 
 // ---------------- new-version detection: an open page keeps its old code until reloaded
 let PAGE_VERSION = null;
@@ -536,6 +571,7 @@ async function loadQuota() {
   const el = $('#kp-quota');
   let q;
   try { q = await api('/api/kp/quota'); } catch (e) { el.textContent = 'Запросы к API Кинопоиска: ' + e.message; return; }
+  renderPkQuota(q);
   const appPart = q.app_today_total
     ? ` · из них через это приложение: <b title="${esc(q.app_today.map(r => r.label + ': ' + r.count).join('\n'))}">${q.app_today_total}</b>`
     : '';
@@ -554,13 +590,27 @@ async function loadQuota() {
     <button id="kp-quota-refresh" title="Обновить">↻</button>`;
   $('#kp-quota-refresh').onclick = loadQuota;
 }
+// ПоискКино has no usage endpoint we know of: show what this app sent today against the free-plan limit
+function renderPkQuota(q) {
+  const el = $('#pk-quota');
+  if (!q.pk_token_set) { el.innerHTML = 'ПоискКино: <span class="err">не указан токен</span> (нужен для подборок)'; return; }
+  const used = q.pk_today_total || 0, lim = q.pk_daily_limit || 0;
+  const pct = lim ? Math.min(100, Math.round(used / lim * 100)) : 0;
+  el.innerHTML = `<span>Запросов к ПоискКино за сегодня (через это приложение):</span>
+    <b title="${esc((q.pk_today || []).map(r => r.label + ': ' + r.count).join('\n'))}">${used}${lim ? ' / ' + lim : ''}</b>
+    ${lim ? `<div class="qbar ${pct >= 90 ? 'bad' : pct >= 70 ? 'warn' : ''}" title="${pct}%"><div style="width:${pct}%"></div></div><span>осталось ${Math.max(0, lim - used)}</span>` : ''}
+    <span class="tag">Бесплатный тариф</span>`;
+}
+// «Подборки» catalogue (filled by loadCollections; read by updateCost)
+const COLL = {items: [], max_page: 10, page_size: 250};
 let TOP_PROGRESS, TOP_BUSY = false;
 // one check at a time: both run buttons are locked while any of them works
 function setTopBusy(on) { TOP_BUSY = on; $('#top-run').disabled = $('#top-forget').disabled = on; updateCost(); }
 function updateCost() {
-  const cap = MODE === 'filter' ? 20 : 50, start = Math.max(1, +$('#top-start').value || 1);
-  const count = (sel, from) => Math.max(1, Math.min(+$(sel).value || 1, MODE === 'filter' ? Math.max(1, 21 - from) : cap));
-  const cost = (n) => `до ${n} ${n % 10 === 1 && n % 100 !== 11 ? 'запроса' : 'запросов'} к API Кинопоиска (из кэша — бесплатно)`;  // genitive after «до»
+  const cap = MODE === 'filter' ? 5 : COLL.max_page, start = Math.max(1, +$('#top-start').value || 1);
+  const count = (sel, from) => Math.max(1, Math.min(+$(sel).value || 1, Math.max(1, cap + 1 - from)));
+  const apiName = MODE === 'collection' ? 'ПоискКино' : 'API Кинопоиска';
+  const cost = (n) => `до ${n} ${n % 10 === 1 && n % 100 !== 11 ? 'запроса' : 'запросов'} к ${apiName} (из кэша — бесплатно)`;  // genitive after «до»
   const range = (from, n) => n > 1 ? `страницы ${from}–${from + n - 1}` : `страница ${from}`;
   const cap1 = (t) => t[0].toUpperCase() + t.slice(1);
   $('#top-pages').max = $('#top-cont-pages').max = cap;
@@ -589,7 +639,7 @@ function showTab(tab) {
 }
 
 // ---------------- settings
-const SETTINGS_KEYS = ['kp_token', 'kp_base_url', 'vb_token', 'vb_base_url', 'extra1_label', 'extra2_label', 'extra3_label', 'cache_hours', 'concurrency',
+const SETTINGS_KEYS = ['kp_token', 'kp_base_url', 'pk_token', 'pk_base_url', 'vb_token', 'vb_base_url', 'extra1_label', 'extra2_label', 'extra3_label', 'cache_hours', 'concurrency',
   'soax_key', 'soax_network', 'soax_format', 'soax_package_id', 'soax_country', 'soax_host', 'soax_port'];
 async function loadSettings() {
   SETTINGS = await api('/api/settings');
@@ -599,7 +649,7 @@ async function loadSettings() {
   [1, 2, 3].forEach(i => $(`#add-e${i}-l span`).textContent = SETTINGS[`extra${i}_label`] || `Поле ${i}`);
   $('#imp-text').placeholder = `Одна строка на фильм: сайт;kinopoisk_id;тип[;${SETTINGS.extra1_label};${SETTINGS.extra2_label};${SETTINGS.extra3_label}]\nexample.com;326;фильм;https://example.com/film/326\nexample.com;464963;сериал\nother-site.net;435;фильм`;
   $('#imp-hint').textContent = `Разделитель: ; , или табуляция (определяется автоматически). Строка заголовков пропускается. Необязательные столбцы 4–6: ${SETTINGS.extra1_label}, ${SETTINGS.extra2_label}, ${SETTINGS.extra3_label}. Повтор того же сайта и ID обновляет запись.`;
-  if (!SETTINGS.kp_token_set || !SETTINGS.vb_token_set) $('#top-status').innerHTML = '⚠️ Сначала укажите оба токена API в <a href="#" onclick="showTab(\'settings\');return false">настройках</a>.';
+  if (!SETTINGS.kp_token_set || !SETTINGS.pk_token_set || !SETTINGS.vb_token_set) $('#top-status').innerHTML = '⚠️ Укажите токены API Кинопоиска, ПоискКино (для подборок) и видеобазы в <a href="#" onclick="showTab(\'settings\');return false">настройках</a>.';
 }
 async function saveSettings() {
   const body = {};
@@ -618,7 +668,8 @@ $('#s-test').onclick = async () => {
     $('#s-test-result').textContent = 'Проверяем…';
     const r = await api('/api/settings/test', {method: 'POST'});
     loadQuota();
-    $('#s-test-result').innerHTML = ['kp', 'vb'].map(k => `<div>${r[k].ok ? '✅' : '❌'} ${esc(r[k].message)}</div>`).join('');
+    loadCollections();
+    $('#s-test-result').innerHTML = ['kp', 'pk', 'vb'].filter(k => r[k]).map(k => `<div>${r[k].ok ? '✅' : '❌'} ${esc(r[k].message)}</div>`).join('');
   } catch (e) { $('#s-test-result').textContent = e.message; }
 };
 $('#s-clear-cache').onclick = async () => { const r = await api('/api/cache/clear', {method: 'POST'}); toast(`Кэш очищен (${r.deleted})`); };
@@ -706,7 +757,7 @@ async function retryErrors() {
   $('#retry-box').classList.remove('hidden');
   const draw = makeProgress($('#retry-progress'), $('#retry-status'));
   try {
-    const {id} = await api('/api/jobs/retry', {method: 'POST', body: {ids}});
+    const {id} = await api('/api/jobs/retry', {method: 'POST', body: {ids, save_id: RES_KIND === 'top' ? RESULTS_SAVED_ID : null}});
     while (true) {
       await new Promise(r => setTimeout(r, 800));
       const j = await api('/api/jobs/' + id);
@@ -749,11 +800,11 @@ async function runJob(kind, startPath, body, append = false) {
         status.textContent = (append ? `Готово: добавлено фильмов: ${added.length}, всего в таблице: ${RESULTS.length}.` : `Готово: проверено фильмов: ${j.items.length}.`)
           + (j.note ? ' ' + j.note + '.' : '') + (failed ? ` Ошибок проверки: ${failed}, подробности ниже.` : '');
         showResultErrors();
-        // place results under the active tab
-        $(`#tab-${kind}`).after($('#results'));
+        // results go right under the check form, above the saved checks and API usage
+        $('#top-card').after($('#results'));
         $('#results').classList.remove('hidden');
         renderResults();
-        return true;
+        return j;
       }
     }
   } catch (e) { status.innerHTML = `<span class="err">${esc(e.message)}</span>`; return false; }
@@ -795,14 +846,42 @@ function topBody() {
   return body;
 }
 // the same query on another page has the same key
-const topQueryKey = (b) => JSON.stringify({...b, pages: 0, start_page: 0, refresh: 0});
-let RESULTS_QUERY = null, progressSeq = 0, progressTimer;
+const topQueryKey = (b) => JSON.stringify({...b, pages: 0, start_page: 0, refresh: 0, label: 0, save_id: 0});
+let RESULTS_QUERY = null, RESULTS_LABEL = null, RESULTS_SAVED_ID = null, progressSeq = 0, progressTimer;
+// Human-readable name of the query in the form, for export file names:
+// the collection's title, the filter's conditions, or the premieres' month
+function describeQuery(body) {
+  const optText = (sel) => { const o = $(sel).selectedOptions[0]; return o && o.value ? o.text : ''; };
+  const range = (a, b) => a != null && b != null ? (a === b ? `${a}` : `${a}–${b}`) : a != null ? `от ${a}` : b != null ? `до ${b}` : '';
+  if (body.mode === 'collection') {
+    const c = COLL.items.find(x => x.slug === body.collection);
+    return c ? c.name : body.collection;
+  }
+  if (body.mode === 'premieres') {
+    const m = $('#pr-month').selectedOptions[0];
+    return `Премьеры ${m ? m.text : body.month} ${body.year || ''}`.trim();
+  }
+  const parts = [];
+  if (body.type && body.type !== 'ALL') parts.push((TYPE_LABEL[body.type] || body.type).toLowerCase());
+  if (body.genre) parts.push(optText('#fl-genre'));
+  if (body.country) parts.push(optText('#fl-country'));
+  const r = range(body.rating_from, body.rating_to); if (r) parts.push('КП ' + r);
+  const y = range(body.year_from, body.year_to); if (y) parts.push(y.replace(/^от /, 'с '));
+  if (body.keyword) parts.push(`«${body.keyword}»`);
+  if (body.order && body.order !== 'NUM_VOTE') parts.push('по ' + ({RATING: 'рейтингу', YEAR: 'году'}[body.order] || body.order));
+  return parts.length ? 'Фильтр ' + parts.join(', ') : 'Фильтр без условий';
+}
 $('#top-run').onclick = () => runTop(false);
 async function runTop(append) {
   const body = topBody();
+  if (MODE === 'collection' && !body.collection) { toast('Выберите подборку'); return; }
   if (append) Object.assign(body, {start_page: TOP_PROGRESS ? TOP_PROGRESS.last_page + 1 : 1, pages: +$('#top-cont-pages').value || 1, refresh: false});
   const sameQuery = append && body.start_page > 1 && RESULTS_QUERY === topQueryKey(body);
-  if (await runJob('top', '/api/jobs/top', body, sameQuery)) RESULTS_QUERY = topQueryKey(body);
+  const label = describeQuery(body);  // read now: the form may change while the check runs
+  body.label = label;
+  if (sameQuery && RESULTS_SAVED_ID) body.save_id = RESULTS_SAVED_ID;  // «Продолжить» adds to the same saved check
+  const j = await runJob('top', '/api/jobs/top', body, sameQuery);
+  if (j) { RESULTS_QUERY = topQueryKey(body); RESULTS_LABEL = label; RESULTS_SAVED_ID = j.saved_id || null; loadSaved(); }
   loadTopProgress();
 }
 // "stopped at page N" for the query currently set in the form
@@ -825,11 +904,46 @@ $('#top-forget').onclick = async () => {
   loadTopProgress();
 };
 ['#top-collection', '#fl-type', '#fl-genre', '#fl-country', '#fl-order'].forEach(s => $(s).addEventListener('change', queueTopProgress));
+
+// ---------------- «Подборки» (ПоискКино): category first, then a searchable collection
+function fillCollections() {
+  const cat = $('#top-category').value, sel = $('#top-collection'), prev = sel.value;
+  const list = COLL.items.filter(c => !cat || c.category === cat);
+  sel.innerHTML = '<option value="">начните вводить название</option>' +
+    list.map(c => `<option value="${esc(c.slug)}">${esc(c.name)}${c.count != null ? ' · ' + c.count : ''}</option>`).join('');
+  sel.value = list.some(c => c.slug === prev) ? prev : '';
+  sel._combo.sync();
+  showCollectionInfo();
+}
+function showCollectionInfo() {
+  const c = COLL.items.find(x => x.slug === $('#top-collection').value);
+  if (!c) { $('#top-collection-info').textContent = COLL.error ? COLL.error : `${COLL.items.length ? COLL.items.filter(x => !$('#top-category').value || x.category === $('#top-category').value).length + ' подборок' : ''}`; return; }
+  const pages = c.count ? Math.ceil(c.count / COLL.page_size) : null;
+  $('#top-collection-info').textContent = `${c.category}${c.count != null ? ` · фильмов: ${c.count}` : ''}${pages ? ` · страниц: ${pages}${pages > COLL.max_page ? ` (доступно ${COLL.max_page})` : ''}` : ''}`;
+}
+async function loadCollections() {
+  let r;
+  try { r = await api('/api/collections'); } catch (e) { r = {error: e.message, categories: [], items: []}; }
+  Object.assign(COLL, {items: r.items || [], error: r.error, max_page: r.max_page || COLL.max_page, page_size: r.page_size || COLL.page_size});
+  const catSel = $('#top-category'), prevCat = catSel.value || (() => { try { return localStorage.getItem('pkCategory') || ''; } catch (e) { return ''; } })();
+  catSel.innerHTML = '<option value="">Все категории</option>' + (r.categories || []).map(c => `<option value="${esc(c.name)}">${esc(c.name)} (${c.count})</option>`).join('');
+  catSel.value = (r.categories || []).some(c => c.name === prevCat) ? prevCat : '';
+  let prevColl = $('#top-collection').value;
+  if (!prevColl) { try { prevColl = localStorage.getItem('pkCollection') || ''; } catch (e) {} }
+  fillCollections();
+  if (prevColl && COLL.items.some(c => c.slug === prevColl && (!catSel.value || c.category === catSel.value))) {
+    $('#top-collection').value = prevColl; $('#top-collection')._combo.sync(); showCollectionInfo();
+  }
+  updateCost();
+  queueTopProgress();
+}
+$('#top-category').addEventListener('change', () => { try { localStorage.setItem('pkCategory', $('#top-category').value); } catch (e) {} fillCollections(); queueTopProgress(); });
+$('#top-collection').addEventListener('change', () => { try { localStorage.setItem('pkCollection', $('#top-collection').value); } catch (e) {} showCollectionInfo(); });
 ['#fl-rfrom', '#fl-rto', '#fl-yfrom', '#fl-yto', '#fl-keyword'].forEach(s => $(s).addEventListener('input', queueTopProgress));
 
+
 // ---------------- results
-function statusOf(it) {
-  const site = $('#f-site').value;
+function statusOf(it, site = $('#f-site').value) {
   const onSites = site ? it.sites.filter(s => s.site === site) : it.sites;
   if (it.vb_error) return 'error';
   if (!it.vb || !it.vb.in_db) return onSites.length ? 'broken' : 'nodb';
@@ -894,6 +1008,13 @@ function renderResults() {
     db: it.vb ? it.vb.videos : -1, sites: it.sites.length, status: it._st}[k]);
   rows.sort((a, b) => { const x = val(a, SORT.key), y = val(b, SORT.key); return (x > y ? 1 : x < y ? -1 : 0) * SORT.dir; });
 
+  // back to page 1 whenever what is shown changes (other results, filters, search, sort)
+  const sig = JSON.stringify([RESULTS.length, RES_KIND, STATUS_FILTER, q, SORT, ...['#f-site', '#f-type', '#f-genre', '#f-country', '#f-yfrom', '#f-yto', '#f-rmin'].map(sel => $(sel).value)]);
+  if (sig !== RES_SIG) { RES_SIG = sig; RES_PAGE = 0; }
+  const pageCount = Math.max(1, Math.ceil(rows.length / RES_PER_PAGE));
+  RES_PAGE = Math.min(RES_PAGE, pageCount - 1);
+  const from = RES_PAGE * RES_PER_PAGE, pageRows = rows.slice(from, from + RES_PER_PAGE);
+
   const top = RES_KIND === 'top';
   const cols = [['rank', '#', 'num'], ['name', 'Фильм'], ['year', 'Год', 'num']]
     .concat(top ? [['rating', 'КП / IMDb', 'num'], ['', 'Тип']] : [])
@@ -901,7 +1022,7 @@ function renderResults() {
   $('#res-table thead').innerHTML = '<tr>' + cols.map(([k, l, c]) => `<th class="${c || ''}" data-k="${k}">${l}${SORT.key === k && k ? (SORT.dir > 0 ? ' ▲' : ' ▼') : ''}</th>`).join('') + '</tr>';
   document.querySelectorAll('#res-table th').forEach(th => th.onclick = () => { const k = th.dataset.k; if (!k) return; SORT = {key: k, dir: SORT.key === k ? -SORT.dir : 1}; renderResults(); });
 
-  $('#res-table tbody').innerHTML = rows.map(it => {
+  $('#res-table tbody').innerHTML = pageRows.map(it => {
     const vb = it.vb;
     const dbCell = it.vb_error ? `<span class="badge b-bad" title="${esc(it.vb_error)}">ошибка</span>`
       : !vb || !vb.in_db ? '<span class="muted">—</span>'
@@ -921,12 +1042,20 @@ function renderResults() {
     </tr>`;
   }).join('') || `<tr><td colspan="${cols.length}" class="muted">Ничего не найдено.</td></tr>`;
   $('#results')._rows = rows;
-  $('#f-count').textContent = `Показано ${rows.length} из ${RESULTS.length}`;
+  $('#f-count').textContent = !rows.length ? `Показано 0 из ${RESULTS.length}`
+    : `Показано ${pageCount > 1 ? `${from + 1}–${from + pageRows.length} из ${rows.length}` : rows.length}${rows.length !== RESULTS.length ? ` (всего ${RESULTS.length})` : pageCount > 1 ? '' : ` из ${RESULTS.length}`}`;
+  $('#res-pager').classList.toggle('hidden', pageCount <= 1);
+  $('#res-page').textContent = `Страница ${RES_PAGE + 1} из ${pageCount}`;
+  $('#res-prev').disabled = RES_PAGE === 0;
+  $('#res-next').disabled = RES_PAGE >= pageCount - 1;
   const failed = failedItems().length, retryBtn = $('#retry-errors');
   retryBtn.classList.toggle('hidden', !failed);
   if (!retryBtn.disabled) retryBtn.textContent = `Повторить ошибки (${failed})`;
 }
 $('#f-site').onchange = renderResults;
+const goResPage = (d) => { RES_PAGE += d; renderResults(); $('#res-table').scrollIntoView({block: 'start'}); };
+$('#res-prev').onclick = () => goResPage(-1);
+$('#res-next').onclick = () => goResPage(1);
 $('#f-q').oninput = renderResults;
 ['#f-type', '#f-genre', '#f-country'].forEach(s => $(s).onchange = renderResults);
 ['#f-yfrom', '#f-yto', '#f-rmin'].forEach(s => $(s).oninput = renderResults);
@@ -938,8 +1067,14 @@ $('#copy-ids').onclick = async () => {
   const ids = ($('#results')._rows || []).map(r => r.kinopoisk_id).join('\n');
   try { await navigator.clipboard.writeText(ids); toast('ID скопированы'); } catch (e) { toast('Буфер обмена недоступен'); }
 };
-$('#export-results').onclick = () => {
-  const rows = $('#results')._rows || [];
+// "kp-check - <collection / filter / premieres> - <local date>.csv"; characters Windows forbids in file names are dropped
+function exportName(label, ts) {
+  const d = ts ? new Date(ts * 1000) : new Date(), pad = (n) => String(n).padStart(2, '0');
+  const date = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  const clean = String(label || 'результаты').replace(/[\\/:*?"<>|\u0000-\u001f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120).trim();
+  return `kp-check - ${clean} - ${date}.csv`;
+}
+function downloadCsv(rows, stOf, label, ts) {
   const head = ['№', 'kinopoisk_id', 'Название', 'Оригинальное название', 'Год', 'Рейтинг КП', 'Рейтинг IMDb', 'Тип', 'Жанры', 'Страны', 'Премьера',
     'IMDb ID', 'Возраст', 'Длительность, мин', 'Описание', 'Постер (малый)', 'Постер',
     'В базе', 'Переводов', 'Качество', 'Переводы', 'Гео-блок', 'Наши сайты', 'Статус'];
@@ -947,12 +1082,76 @@ $('#export-results').onclick = () => {
     (it.genres || []).join(', '), (it.countries || []).join(', '), it.premiere_ru || '',
     it.imdb_id || '', ageLabel(it.age_limit), it.duration || '', it.description || '', it.poster_small || '', it.poster_url || '',
     it.vb ? (it.vb.in_db ? 1 : 0) : '', it.vb ? it.vb.videos : '', it.vb ? it.vb.qualities.join(', ') : '', it.vb ? it.vb.translators.join(', ') : '',
-    it.vb ? it.vb.blocked.join(', ') : '', it.sites.map(s => s.site).join(', '), STATUS[it._st].label]));
+    it.vb ? it.vb.blocked.join(', ') : '', (it.sites || []).map(s => s.site).join(', '), STATUS[stOf(it)].label]));
   const csv = '﻿' + lines.map(r => r.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(';')).join('\n');
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([csv], {type: 'text/csv'}));
-  a.download = `kp-check-${new Date().toISOString().slice(0, 10)}.csv`; a.click();
-};
+  a.download = exportName(label, ts); a.click();
+}
+// the table as shown (status filter, search, sort, site filter applied)
+$('#export-results').onclick = () => downloadCsv($('#results')._rows || [], it => it._st, RESULTS_LABEL);
+
+// ---------------- saved «Топ фильмов» checks
+const SAVED_MODE = {collection: 'Подборка', filter: 'Фильтр', premieres: 'Премьеры'};
+const SAVED_PER_PAGE = 20;
+let SAVED_LIST = [], SAVED_PAGE = 0;
+// toFirst: after a new check, show page 1 (newest first) so it is visible
+async function loadSaved(toFirst = true) {
+  const box = $('#saved-list');
+  try { SAVED_LIST = await api('/api/saved'); } catch (e) { box.innerHTML = `<span class="err">${esc(e.message)}</span>`; return; }
+  if (toFirst) SAVED_PAGE = 0;
+  renderSaved();
+}
+function renderSaved() {
+  const box = $('#saved-list'), pageCount = Math.max(1, Math.ceil(SAVED_LIST.length / SAVED_PER_PAGE));
+  SAVED_PAGE = Math.max(0, Math.min(SAVED_PAGE, pageCount - 1));
+  $('#saved-pager').classList.toggle('hidden', pageCount <= 1);
+  $('#saved-page').textContent = `Страница ${SAVED_PAGE + 1} из ${pageCount} · всего проверок: ${SAVED_LIST.length}`;
+  $('#saved-prev').disabled = SAVED_PAGE === 0;
+  $('#saved-next').disabled = SAVED_PAGE >= pageCount - 1;
+  if (!SAVED_LIST.length) { box.classList.add('muted'); box.textContent = 'Пока нет сохранённых проверок: они появятся после первой проверки.'; return; }
+  const list = SAVED_LIST.slice(SAVED_PAGE * SAVED_PER_PAGE, (SAVED_PAGE + 1) * SAVED_PER_PAGE);
+  const pages = (r) => r.first_page ? (r.last_page && r.last_page !== r.first_page ? `стр. ${r.first_page}–${r.last_page}` : `стр. ${r.first_page}`) + (r.total_pages ? ` из ${r.total_pages}` : '') : '';
+  box.classList.remove('muted');
+  box.innerHTML = `<table class="saved-table"><thead><tr><th>Когда</th><th>Что проверяли</th><th class="num">Фильмов</th><th class="num" title="Есть в базе, нет ни на одном нашем сайте (на момент проверки)">Стоит добавить</th><th></th></tr></thead><tbody>` +
+    list.map(r => `<tr data-id="${esc(r.id)}"${r.id === RESULTS_SAVED_ID ? ' class="current"' : ''}>
+      <td class="nowrap">${fmtTime(r.updated_at)}</td>
+      <td>${r.mode === 'collection' ? `<span class="muted">${SAVED_MODE.collection} ·</span> ` : ''}${esc(r.label)} <span class="muted">${esc(pages(r))}</span></td>
+      <td class="num">${r.count}</td><td class="num">${r.gap}</td>
+      <td class="nowrap"><button class="btn" data-act="csv">Скачать CSV</button> <button class="btn" data-act="open">Открыть</button> <button class="btn" data-act="del" title="Удалить сохранённую проверку">✕</button></td>
+    </tr>`).join('') + '</tbody></table>';
+}
+$('#saved-prev').onclick = () => { SAVED_PAGE--; renderSaved(); };
+$('#saved-next').onclick = () => { SAVED_PAGE++; renderSaved(); };
+$('#saved-list').addEventListener('click', async (e) => {
+  const btn = e.target.closest('button[data-act]');
+  if (!btn) return;
+  const id = btn.closest('tr').dataset.id, act = btn.dataset.act;
+  if (act === 'del') {
+    if (!confirm('Удалить эту сохранённую проверку?')) return;
+    try { await api('/api/saved/' + id, {method: 'DELETE'}); if (id === RESULTS_SAVED_ID) RESULTS_SAVED_ID = null; loadSaved(false); } catch (err) { toast(err.message); }
+    return;
+  }
+  btn.disabled = true;
+  try {
+    const d = await api('/api/saved/' + id);
+    if (act === 'csv') {
+      // every film of the check, its status across all our sites (as of now)
+      downloadCsv(d.items, it => statusOf(it, ''), d.label, d.updated_at);
+    } else {
+      RESULTS = d.items; RES_KIND = 'top'; STATUS_FILTER = 'all';
+      RESULTS_LABEL = d.label; RESULTS_SAVED_ID = d.id; RESULTS_QUERY = null;
+      fillResultFilters(); showResultErrors();
+      $('#top-card').after($('#results'));
+      $('#results').classList.remove('hidden');
+      renderResults();
+      $('#top-status').textContent = `Открыта сохранённая проверка: ${d.label} (${fmtTime(d.updated_at)}), фильмов: ${d.count}.`;
+      $('#results').scrollIntoView({behavior: 'smooth', block: 'start'});
+      renderSaved();  // highlight the opened check, stay on this page
+    }
+  } catch (err) { toast(err.message); }
+  finally { btn.disabled = false; }
+});
 
 // ---------------- bulk check: persistent background jobs on the server
 const BULK = {jobs: [], open: null, status: '', offset: 0, limit: 100, timer: null, lastResultsAt: 0};
@@ -1192,8 +1391,6 @@ $('#add-run').onclick = async () => {
 
 // ---------------- init
 (async () => {
-  const cols = await api('/api/collections');
-  $('#top-collection').innerHTML = cols.map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join('');
   const MONTHS = ['JANUARY', 'FEBRUARY', 'MARCH', 'APRIL', 'MAY', 'JUNE', 'JULY', 'AUGUST', 'SEPTEMBER', 'OCTOBER', 'NOVEMBER', 'DECEMBER'];
   $('#pr-month').innerHTML = MONTHS.map((m, i) => `<option value="${m}">${new Date(2000, i, 1).toLocaleString('ru', {month: 'long'})}</option>`).join('');
   const now = new Date(); $('#pr-year').value = now.getFullYear(); $('#pr-month').value = MONTHS[now.getMonth()];
@@ -1205,6 +1402,8 @@ $('#add-run').onclick = async () => {
   if (BULK.open) $('#bulk-results').classList.remove('hidden');
   showTab(tab);
   setMode(mode);
+  loadCollections();
+  loadSaved();
   $('#top-pages').addEventListener('input', updateCost);
   $('#top-start').addEventListener('input', updateCost);
   $('#top-cont-pages').addEventListener('input', updateCost);

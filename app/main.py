@@ -50,6 +50,9 @@ logging.getLogger("uvicorn.access").addFilter(_QuietPolling())
 DEFAULT_SETTINGS = {
     "kp_token": "",
     "kp_base_url": "https://kinopoiskapiunofficial.tech",
+    # ПоискКино (poiskkino.dev, ex kinopoisk.dev): source of the «Подборки» mode
+    "pk_token": "",
+    "pk_base_url": "https://api.poiskkino.dev",
     "vb_token": "",
     "vb_base_url": "https://apivb.com",
     "extra1_label": "URL",
@@ -67,27 +70,20 @@ DEFAULT_SETTINGS = {
     "soax_host": "proxy.soax.com",
     "soax_port": "",
 }
-SECRET_KEYS = {"kp_token", "vb_token", "soax_key"}
+SECRET_KEYS = {"kp_token", "pk_token", "vb_token", "soax_key"}
 
-# Collection types from kinopoiskapiunofficial.tech /api/v2.2/films/collections
-COLLECTIONS = [
-    ("TOP_POPULAR_ALL", "Популярное: всё"),
-    ("TOP_POPULAR_MOVIES", "Популярные фильмы"),
-    ("POPULAR_SERIES", "Популярные сериалы"),
-    ("TOP_250_MOVIES", "Топ-250 фильмов"),
-    ("TOP_250_TV_SHOWS", "Топ-250 сериалов"),
-    ("CLOSES_RELEASES", "Ближайшие релизы"),
-    ("FAMILY", "Семейное"),
-    ("KIDS_ANIMATION_THEME", "Детские мультфильмы"),
-    ("COMICS_THEME", "По комиксам"),
-    ("LOVE_THEME", "Про любовь"),
-    ("ZOMBIE_THEME", "Про зомби"),
-    ("VAMPIRE_THEME", "Про вампиров"),
-    ("CATASTROPHE_THEME", "Фильмы-катастрофы"),
-    ("OSKAR_WINNERS_2021", "Победители «Оскара» 2021"),
-    ("TOP_100_GREATEST_MOVIES_XXI", "100 лучших фильмов XXI века"),
-    ("PROGRAMMERS_THEME", "Про программистов"),
-]
+# «Подборки» come from ПоискКино (poiskkino.dev): ~300 Kinopoisk collections in
+# categories (Критика, Премии, Жанры…). GET /v1.4/list is the catalogue; the
+# films of one collection come from GET /v1.4/movie?lists=<slug>.
+PK_LIST_PATH = "/v1.4/list"
+PK_MOVIE_PATH = "/v1.4/movie"
+PK_PAGE_SIZE = 250            # the API's maximum per page
+PK_MAX_PAGE = 10              # demo/free plan: only the first 10 pages of any query
+PK_DAILY_LIMIT = 200          # free plan: requests per day (shown next to our own count)
+PK_CATALOG_TTL = 7 * 24 * 3600
+PK_CATEGORY_ORDER = ["Фильмы", "Сериалы", "Жанры", "Критика", "Премии", "Сборы",
+                     "Онлайн-кинотеатр", "Направления", "Годы", "Страны"]
+PK_SLUG = re.compile(r"[\w.\-]{1,100}")
 
 # ---------------------------------------------------------------- database
 
@@ -121,6 +117,14 @@ def init_db():
             );
             CREATE TABLE IF NOT EXISTS kp_usage (day TEXT, endpoint TEXT, count INTEGER NOT NULL DEFAULT 0,
                                                  PRIMARY KEY (day, endpoint));
+            -- finished «Топ фильмов» checks, kept so each can be reopened or downloaded later
+            CREATE TABLE IF NOT EXISTS top_saved (
+                id TEXT PRIMARY KEY, label TEXT NOT NULL, mode TEXT NOT NULL, query TEXT NOT NULL,
+                first_page INTEGER, last_page INTEGER, total_pages INTEGER,
+                items TEXT NOT NULL, count INTEGER NOT NULL, gap INTEGER NOT NULL,
+                created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_top_saved_updated ON top_saved(updated_at);
             UPDATE settings SET value='Название' WHERE key='extra2_label' AND value='Title';
             UPDATE settings SET value='Примечание' WHERE key='extra3_label' AND value='Note';
             """
@@ -161,7 +165,7 @@ def get_settings() -> dict:
     with db() as c:
         for r in c.execute("SELECT key, value FROM settings"):
             s[r["key"]] = r["value"]
-    for k in ("kp_base_url", "vb_base_url"):
+    for k in ("kp_base_url", "pk_base_url", "vb_base_url"):
         s[k] = clean_base_url(s[k], DEFAULT_SETTINGS[k])  # also repairs values saved before this check existed
     return s
 
@@ -327,6 +331,7 @@ def read_settings():
     s = get_settings()
     out = {k: (mask(v) if k in SECRET_KEYS else v) for k, v in s.items()}
     out["kp_token_set"] = bool(s["kp_token"])
+    out["pk_token_set"] = bool(s["pk_token"])
     out["vb_token_set"] = bool(s["vb_token"])
     out["soax_key_set"] = bool(s["soax_key"])
     return out
@@ -353,10 +358,15 @@ async def test_settings():
     out = {}
     async with httpx.AsyncClient(timeout=20) as client, VbClient(s) as vb:
         try:
-            await kp_fetch_page(client, s, "TOP_POPULAR_ALL", 1, use_cache=False)
+            await kp_get(client, s, FILTERS_PATH, {}, use_cache=False)
             out["kp"] = {"ok": True, "message": "API Кинопоиска: подключение работает"}
         except Exception as e:  # noqa: BLE001
             out["kp"] = {"ok": False, "message": str(e)}
+        try:
+            cat = await pk_catalog(client, s, use_cache=False)
+            out["pk"] = {"ok": True, "message": f"ПоискКино: подключение работает (подборок: {len(cat)})"}
+        except Exception as e:  # noqa: BLE001
+            out["pk"] = {"ok": False, "message": str(e)}
         try:
             r = await vb_lookup(vb, s, 326, use_cache=False)  # 326 = The Shawshank Redemption
             how = f"через {soax_label(s)}" if vb.via_soax else "напрямую"
@@ -378,15 +388,71 @@ class FatalApiError(ApiError):
     """Wrong or missing token: retrying other films is pointless, a bulk job must stop."""
 
 
-async def kp_fetch_page(client: httpx.AsyncClient, s: dict, collection: str, page: int, use_cache=True) -> dict:
-    return await kp_get(client, s, "/api/v2.2/films/collections", {"type": collection, "page": page}, use_cache)
+async def pk_get(client: httpx.AsyncClient, s: dict, path: str, params: dict, use_cache=True, ttl: int | None = None):
+    """GET from ПоискКино (poiskkino.dev). Same caching as kp_get; every real call is counted
+    (free plan: PK_DAILY_LIMIT requests a day)."""
+    if not s["pk_token"]:
+        raise ApiError("Не указан токен ПоискКино (Настройки)")
+    params = {k: v for k, v in params.items() if v not in (None, "")}
+    key = "pk:" + s["pk_base_url"] + path + "?" + "&".join(f"{k}={params[k]}" for k in sorted(params))
+    if ttl is None:
+        ttl = int(float(s.get("cache_hours") or 0) * 3600)
+    if use_cache and (hit := cache_get(key, ttl)) is not None:
+        return hit
+    r = await client.get(f"{s['pk_base_url']}{path}", params=params, headers={"X-API-KEY": s["pk_token"]})
+    log_kp_request("pk:" + path)
+
+    def detail() -> str:
+        try:
+            body = r.json()
+            return str(body.get("message") or body.get("error") or "")[:200]
+        except ValueError:
+            return r.text[:200]
+
+    if r.status_code == 401:
+        raise ApiError("ПоискКино: неверный или пустой токен (401)")
+    if r.status_code in (402, 403):
+        raise ApiError(f"ПоискКино: доступ ограничен ({r.status_code}): {detail() or 'вероятно, исчерпан суточный лимит'}")
+    if r.status_code == 429:
+        raise ApiError("ПоискКино: слишком много запросов (429), повторите чуть позже")
+    if r.status_code >= 400:
+        raise ApiError(f"ПоискКино: HTTP {r.status_code}: {detail()}")
+    data = r.json()
+    cache_set(key, data)
+    return data
+
+
+def pk_visible(lst: dict) -> bool:
+    """Every collection with a name (one unnamed technical list is left out)."""
+    return bool((lst.get("name") or "").strip())
+
+
+async def pk_catalog(client: httpx.AsyncClient, s: dict, use_cache=True) -> list[dict]:
+    """All ПоискКино collections worth offering (cached for a week): 1–2 requests."""
+    out, page, pages = [], 1, 1
+    while page <= pages:
+        data = await pk_get(client, s, PK_LIST_PATH, {"page": page, "limit": PK_PAGE_SIZE},
+                            use_cache, ttl=PK_CATALOG_TTL)
+        pages = int(data.get("pages") or 1)
+        out += data.get("docs") or []
+        page += 1
+    order = {c: i for i, c in enumerate(PK_CATEGORY_ORDER)}
+    items = [{"slug": d["slug"], "name": (d.get("name") or "").strip(), "category": d.get("category") or "Другое",
+              "count": d.get("moviesCount")} for d in out if d.get("slug") and pk_visible(d)]
+    items.sort(key=lambda d: (order.get(d["category"], len(order)), d["category"], d["name"].casefold()))
+    return items
+
+
+def kp_cache_key(s: dict, path: str, params: dict) -> str:
+    params = {k: v for k, v in params.items() if v not in (None, "")}
+    return "kp:" + s["kp_base_url"] + path + "?" + "&".join(f"{k}={params[k]}" for k in sorted(params))
 
 
 async def kp_get(client: httpx.AsyncClient, s: dict, path: str, params: dict, use_cache=True, ttl: int | None = None):
     if not s["kp_token"]:
         raise ApiError("Не указан токен API Кинопоиска (Настройки)")
     params = {k: v for k, v in params.items() if v not in (None, "")}
-    key = "kp:" + s["kp_base_url"] + path + "?" + "&".join(f"{k}={params[k]}" for k in sorted(params))
+    key = kp_cache_key(s, path, params)
     if ttl is None:
         ttl = int(float(s.get("cache_hours") or 0) * 3600)
     if use_cache and (hit := cache_get(key, ttl)) is not None:
@@ -686,14 +752,67 @@ def kp_item(f: dict, rank: int) -> dict:
     }
 
 
-FILTER_MAX_PAGE = 20       # /api/v2.2/films returns at most 400 films
+PK_TYPES = {"movie": "FILM", "cartoon": "FILM", "tv-series": "TV_SERIES", "animated-series": "TV_SERIES",
+            "mini-series": "MINI_SERIES", "tv-show": "TV_SHOW"}
+
+
+def pk_item(f: dict, rank: int) -> dict:
+    """A ПоискКино movie in the same shape as kp_item (tables, CSV and the film store read it).
+    Collection results carry no premiere, IMDb ID or people: those stay empty."""
+    def rating(v):
+        try:
+            return round(float(v), 1) or None
+        except (TypeError, ValueError):
+            return None
+
+    r = f.get("rating") or {}
+    poster = f.get("poster") or {}
+    age = f.get("ageRating")
+    premiere_ru = ((f.get("premiere") or {}).get("russia") or "")[:10] or None
+    return {
+        "rank": rank,
+        "kinopoisk_id": f.get("id"),
+        "name": f.get("name") or f.get("alternativeName") or f.get("enName"),
+        "name_orig": f.get("alternativeName") or f.get("enName"),
+        "year": f.get("year"),
+        "kp_type": PK_TYPES.get(f.get("type")) or ("TV_SERIES" if f.get("isSeries") else "FILM"),
+        "rating_kp": rating(r.get("kp")),
+        "rating_imdb": rating(r.get("imdb")),
+        "genres": [g.get("name") for g in f.get("genres") or [] if g.get("name")],
+        "countries": [c.get("name") for c in f.get("countries") or [] if c.get("name")],
+        "premiere_ru": premiere_ru,
+        "poster_small": poster_link(poster.get("previewUrl")),
+        "poster_url": poster_link(poster.get("url")),
+        "imdb_id": (f.get("externalId") or {}).get("imdb"),
+        "description": f.get("description") or f.get("shortDescription"),
+        "age_limit": f"age{age}" if age not in (None, "") else None,
+        "duration": f.get("movieLength") or f.get("seriesLength"),
+    }
+
+
+FILTER_PATH = "/api/v2.2/films"
+
+
+def filter_params(req: "TopReq", page: int) -> dict:
+    """Query for one page of the filter mode (20 films a page)."""
+    return {
+        "type": req.type, "order": req.order, "genres": req.genre, "countries": req.country,
+        "ratingFrom": req.rating_from, "ratingTo": req.rating_to,
+        "yearFrom": req.year_from, "yearTo": req.year_to, "keyword": (req.keyword or "").strip(),
+        "page": page,
+    }
+
+
+# /api/v2.2/films returns at most 100 films (5 pages of 20), whatever the filter: total says 100 and
+# page 6 comes back empty (checked 2026-12-03; it used to be 400 / 20 pages).
+FILTER_MAX_PAGE = 5
 MAX_PAGES_PER_RUN = 50
 
 
 def top_key(req: "TopReq") -> Optional[str]:
     """Identifies a paged Top query whatever the page, so its stop point can be remembered."""
     if req.mode == "collection":
-        return f"collection:{req.collection}"
+        return f"pk-collection:{req.collection}"  # ПоискКино slug (the old KP collection keys are unrelated)
     if req.mode == "filter":
         return "filter:" + json.dumps([req.type, req.order, req.genre, req.country, req.rating_from, req.rating_to,
                                        req.year_from, req.year_to, (req.keyword or "").strip().casefold()], ensure_ascii=False)
@@ -718,12 +837,13 @@ async def run_top_job(job: dict, req: "TopReq", use_cache: bool):
         async with httpx.AsyncClient(timeout=25) as client:
             items, seen = [], set()
 
-            def add(raw_items, before=0):
-                for n, f in enumerate(raw_items or [], before + 1):  # n = position in Kinopoisk's own list
-                    kid = f.get("kinopoiskId")
+            def add(raw_items, before=0, conv=kp_item):
+                for n, f in enumerate(raw_items or [], before + 1):  # n = position in the source list
+                    it = conv(f, n)
+                    kid = it.get("kinopoisk_id")
                     if kid and kid not in seen:
                         seen.add(kid)
-                        items.append(kp_item(f, n))
+                        items.append(it)
 
             last_page, total_pages = None, None
 
@@ -736,25 +856,22 @@ async def run_top_job(job: dict, req: "TopReq", use_cache: bool):
                 job["done"] = 1
             else:
                 start = max(1, req.start_page)
-                pages = max(1, min(req.pages, FILTER_MAX_PAGE if req.mode == "filter" else MAX_PAGES_PER_RUN))
-                if req.mode == "filter":
-                    if start > FILTER_MAX_PAGE:
-                        raise ApiError(f"API Кинопоиска отдаёт не больше {FILTER_MAX_PAGE} страниц фильтра")
-                    pages = min(pages, FILTER_MAX_PAGE - start + 1)
-                job["stage"] = "Загрузка " + ("результатов фильтра" if req.mode == "filter" else "подборки") + " Кинопоиска"
+                max_page = FILTER_MAX_PAGE if req.mode == "filter" else PK_MAX_PAGE
+                pages = max(1, min(req.pages, max_page))
+                if start > max_page:
+                    raise ApiError(f"API Кинопоиска отдаёт не больше {FILTER_MAX_PAGE} страниц фильтра" if req.mode == "filter"
+                                   else f"ПоискКино (бесплатный тариф) отдаёт только первые {PK_MAX_PAGE} страниц подборки")
+                pages = min(pages, max_page - start + 1)
+                job["stage"] = "Загрузка " + ("результатов фильтра Кинопоиска" if req.mode == "filter" else "подборки ПоискКино")
                 job["total"] = pages
                 for p in range(start, start + pages):
                     try:
                         if req.mode == "filter":
-                            params = {
-                                "type": req.type, "order": req.order, "genres": req.genre, "countries": req.country,
-                                "ratingFrom": req.rating_from, "ratingTo": req.rating_to,
-                                "yearFrom": req.year_from, "yearTo": req.year_to, "keyword": (req.keyword or "").strip(),
-                                "page": p,
-                            }
-                            data = await kp_get(client, s, "/api/v2.2/films", params, use_cache)
+                            data = await kp_get(client, s, FILTER_PATH, filter_params(req, p), use_cache)
                         else:
-                            data = await kp_fetch_page(client, s, req.collection, p, use_cache=use_cache)
+                            data = await pk_get(client, s, PK_MOVIE_PATH, {
+                                "lists": req.collection, "page": p, "limit": PK_PAGE_SIZE,
+                                "sortField": "votes.kp", "sortType": "-1"}, use_cache)
                     except ApiError as e:
                         if p == start:
                             raise
@@ -762,13 +879,18 @@ async def run_top_job(job: dict, req: "TopReq", use_cache: bool):
                         loaded = f"страница {start}" if p - 1 == start else f"страницы {start}–{p - 1}"
                         job["note"] = f"Загружено: {loaded}, дальше ошибка: {e}"
                         break
-                    total_pages = int(data.get("totalPages") or 0) or total_pages
-                    if not data.get("items"):
+                    pk = req.mode == "collection"
+                    total_pages = int(data.get("pages" if pk else "totalPages") or 0) or total_pages
+                    page_items = data.get("docs" if pk else "items")
+                    if not page_items:
                         if p == start:
                             raise ApiError("На этой странице фильмов нет" + (f": всего страниц {total_pages}" if total_pages else ""))
                         break
                     last_page = p
-                    add(data["items"], (p - 1) * 20)
+                    if pk:
+                        add(page_items, (p - 1) * PK_PAGE_SIZE, pk_item)
+                    else:
+                        add(page_items, (p - 1) * 20)
                     job["done"] = p - start + 1
                     if total_pages and p >= total_pages:
                         break
@@ -777,6 +899,8 @@ async def run_top_job(job: dict, req: "TopReq", use_cache: bool):
                 job["items"] = await check_items(job, vb, s, items, use_cache)
             if last_page:  # only after the video-DB check went through: a stopped run must be repeatable
                 save_top_progress(top_key(req), start, last_page, total_pages)
+            job["saved_id"] = save_top_result(req, job["items"], start if req.mode != "premieres" else None,
+                                              last_page, total_pages)
         job["status"] = "done"
     except Exception as e:  # noqa: BLE001
         job["status"] = "error"
@@ -789,11 +913,14 @@ MONTHS = ["JANUARY", "FEBRUARY", "MARCH", "APRIL", "MAY", "JUNE", "JULY", "AUGUS
 
 class TopReq(BaseModel):
     mode: str = "collection"  # collection | filter | premieres
-    collection: str = "TOP_POPULAR_ALL"
+    collection: str = ""      # ПоискКино collection slug (e.g. theme_dance)
+    # saved checks: the page's name for this query, and the saved check a «Продолжить» run adds to
+    label: Optional[str] = None
+    save_id: Optional[str] = None
     pages: int = 5
     start_page: int = 1
     refresh: bool = False
-    # filter mode (/api/v2.2/films): one genre + one country max, 400 results max
+    # filter mode (/api/v2.2/films): one genre + one country max, 100 results max
     type: str = "ALL"
     order: str = "NUM_VOTE"
     genre: Optional[int] = None
@@ -809,8 +936,20 @@ class TopReq(BaseModel):
 
 
 @app.get("/api/collections")
-def collections():
-    return [{"id": k, "name": v} for k, v in COLLECTIONS]
+async def collections():
+    """ПоискКино collections for the «Подборки» picker, grouped by category (cached for a week)."""
+    s = get_settings()
+    try:
+        async with httpx.AsyncClient(timeout=30) as client:
+            items = await pk_catalog(client, s)
+    except (ApiError, httpx.HTTPError) as e:
+        return {"error": str(e) if isinstance(e, ApiError) else f"ПоискКино: {type(e).__name__}",
+                "categories": [], "items": []}
+    counts: dict[str, int] = {}
+    for it in items:
+        counts[it["category"]] = counts.get(it["category"], 0) + 1
+    return {"error": None, "page_size": PK_PAGE_SIZE, "max_page": PK_MAX_PAGE,
+            "categories": [{"name": k, "count": v} for k, v in counts.items()], "items": items}
 
 
 MSK = timezone(timedelta(hours=3))  # Kinopoisk API daily quota resets at midnight Moscow time
@@ -821,7 +960,8 @@ def msk_today() -> str:
 
 
 ENDPOINT_LABELS = {
-    "/api/v2.2/films/collections": "Подборки",
+    "pk:" + PK_MOVIE_PATH: "Подборки",
+    "pk:" + PK_LIST_PATH: "Список подборок",
     "/api/v2.2/films": "Фильтр",
     "/api/v2.2/films/premieres": "Премьеры",
     "/api/v2.2/films/filters": "Списки жанров и стран",
@@ -845,9 +985,13 @@ async def kp_quota():
     s = get_settings()
     with db() as c:
         rows = c.execute("SELECT endpoint, count FROM kp_usage WHERE day=? ORDER BY count DESC", (msk_today(),)).fetchall()
-    app_today = [{"endpoint": r["endpoint"], "label": ENDPOINT_LABELS.get(r["endpoint"], r["endpoint"]), "count": r["count"]}
-                 for r in rows]
-    out = {"app_today": app_today, "app_today_total": sum(r["count"] for r in app_today), "official": None, "error": None}
+    labelled = [{"endpoint": r["endpoint"], "label": ENDPOINT_LABELS.get(r["endpoint"], r["endpoint"]), "count": r["count"]}
+                for r in rows]
+    app_today = [r for r in labelled if not r["endpoint"].startswith("pk:")]
+    pk_today = [r for r in labelled if r["endpoint"].startswith("pk:")]
+    out = {"app_today": app_today, "app_today_total": sum(r["count"] for r in app_today), "official": None, "error": None,
+           "pk_today": pk_today, "pk_today_total": sum(r["count"] for r in pk_today), "pk_daily_limit": PK_DAILY_LIMIT,
+           "pk_token_set": bool(s["pk_token"])}
     if not s["kp_token"]:
         out["error"] = "Не указан токен API Кинопоиска (Настройки)"
         return out
@@ -889,8 +1033,8 @@ async def kp_filters():
 async def start_top(req: TopReq):
     if req.mode not in ("collection", "filter", "premieres"):
         raise HTTPException(400, "Неизвестный режим")
-    if req.mode == "collection" and req.collection not in dict(COLLECTIONS):
-        raise HTTPException(400, "Неизвестная подборка")
+    if req.mode == "collection" and not PK_SLUG.fullmatch(req.collection or ""):
+        raise HTTPException(400, "Выберите подборку")
     if req.mode == "filter":
         if req.type not in ("ALL", "FILM", "TV_SERIES", "MINI_SERIES", "TV_SHOW"):
             raise HTTPException(400, "Неизвестный тип")
@@ -926,17 +1070,20 @@ def top_progress_reset(req: TopReq):
 
 class RetryReq(BaseModel):
     ids: list[int]
+    save_id: Optional[str] = None  # saved check these films belong to: refreshed with the new results
 
 
 RETRY_CONCURRENCY = 2  # the video DB answers 503 under load, so failed films are re-asked gently
 
 
-async def run_retry_job(job: dict, ids: list[int]):
+async def run_retry_job(job: dict, ids: list[int], save_id: Optional[str] = None):
     s = get_settings()
     s["concurrency"] = str(min(RETRY_CONCURRENCY, max(1, int(s.get("concurrency") or 5))))
     try:
         async with VbClient(s) as vb:
             job["items"] = await check_items(job, vb, s, [{"kinopoisk_id": i} for i in ids], use_cache=True)
+        if save_id:
+            update_saved_items(save_id, job["items"])
         job["status"] = "done"
     except Exception as e:  # noqa: BLE001
         job["status"] = "error"
@@ -950,7 +1097,7 @@ async def start_retry(req: RetryReq):
     if not ids or len(ids) > 1000:
         raise HTTPException(400, "Укажите от 1 до 1000 фильмов")
     job = new_job("retry")
-    spawn(run_retry_job(job, ids))
+    spawn(run_retry_job(job, ids, req.save_id))
     return {"id": job["id"]}
 
 
@@ -960,6 +1107,94 @@ def get_job(job_id: str):
     if not job:
         raise HTTPException(404, "Задача не найдена (сервер перезапускался?)")
     return job
+
+
+# ---------------------------------------------------------------- saved checks
+
+# Saved checks are kept until deleted with ✕ (no automatic clean-up for now).
+
+
+def _gap_count(items: list[dict]) -> int:
+    """«Есть в базе, нет на сайте» across all our sites (the page's own site filter isn't applied)."""
+    return sum(1 for it in items if not it.get("vb_error") and (it.get("vb") or {}).get("in_db") and not it.get("sites"))
+
+
+def save_top_result(req: "TopReq", items: list[dict], first_page: Optional[int], last_page: Optional[int],
+                    total_pages: Optional[int]) -> Optional[str]:
+    """Stores a finished check. A «Продолжить» run of the same query (save_id) adds its new films to
+    that saved check instead of creating another one. Returns the saved check's id."""
+    if not items:
+        return None
+    now = int(time.time())
+    query = req.model_dump(exclude={"label", "save_id", "refresh", "pages", "start_page"})
+    with db() as c:
+        row = c.execute("SELECT * FROM top_saved WHERE id=?", (req.save_id,)).fetchone() if req.save_id else None
+        if row and json.loads(row["query"]) == query:
+            merged = json.loads(row["items"])
+            known = {it.get("kinopoisk_id") for it in merged}
+            merged += [it for it in items if it.get("kinopoisk_id") not in known]
+            c.execute("UPDATE top_saved SET items=?, count=?, gap=?, last_page=?, total_pages=?, updated_at=? WHERE id=?",
+                      (json.dumps(merged, ensure_ascii=False), len(merged), _gap_count(merged),
+                       max(last_page or 0, row["last_page"] or 0) or None, total_pages or row["total_pages"], now, row["id"]))
+            return row["id"]
+        sid = uuid.uuid4().hex[:12]
+        c.execute("INSERT INTO top_saved(id, label, mode, query, first_page, last_page, total_pages, items, count, gap, "
+                  "created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                  (sid, (req.label or "").strip()[:300] or req.mode, req.mode, json.dumps(query, ensure_ascii=False),
+                   first_page, last_page, total_pages, json.dumps(items, ensure_ascii=False), len(items),
+                   _gap_count(items), now, now))
+        return sid
+
+
+def update_saved_items(save_id: str, fresh: list[dict]):
+    """After «Повторить ошибки»: the re-checked films' video-DB results replace the stored ones."""
+    by_id = {it.get("kinopoisk_id"): it for it in fresh}
+    with db() as c:
+        row = c.execute("SELECT items FROM top_saved WHERE id=?", (save_id,)).fetchone()
+        if not row:
+            return
+        items = json.loads(row["items"])
+        for it in items:
+            x = by_id.get(it.get("kinopoisk_id"))
+            if x:
+                it["vb"], it["vb_error"], it["sites"] = x.get("vb"), x.get("vb_error"), x.get("sites", [])
+        c.execute("UPDATE top_saved SET items=?, gap=?, updated_at=? WHERE id=?",
+                  (json.dumps(items, ensure_ascii=False), _gap_count(items), int(time.time()), save_id))
+
+
+def _saved_head(r) -> dict:
+    return {"id": r["id"], "label": r["label"], "mode": r["mode"], "first_page": r["first_page"],
+            "last_page": r["last_page"], "total_pages": r["total_pages"], "count": r["count"], "gap": r["gap"],
+            "created_at": r["created_at"], "updated_at": r["updated_at"]}
+
+
+@app.get("/api/saved")
+def list_saved():
+    """Saved «Топ фильмов» checks, newest first (without their films)."""
+    with db() as c:
+        rows = c.execute("SELECT id, label, mode, first_page, last_page, total_pages, count, gap, created_at, updated_at "
+                         "FROM top_saved ORDER BY updated_at DESC").fetchall()
+    return [_saved_head(r) for r in rows]
+
+
+@app.get("/api/saved/{save_id}")
+def get_saved(save_id: str):
+    """One saved check with its films. Our-site links are refreshed, so «Уже добавлен» reflects today."""
+    with db() as c:
+        r = c.execute("SELECT * FROM top_saved WHERE id=?", (save_id,)).fetchone()
+    if not r:
+        raise HTTPException(404, "Сохранённая проверка не найдена")
+    items = json.loads(r["items"])
+    sites = sites_for([it["kinopoisk_id"] for it in items if it.get("kinopoisk_id")])
+    for it in items:
+        it["sites"] = sites.get(it.get("kinopoisk_id"), [])
+    return {**_saved_head(r), "query": json.loads(r["query"]), "items": items}
+
+
+@app.delete("/api/saved/{save_id}")
+def delete_saved(save_id: str):
+    with db() as c:
+        return {"deleted": c.execute("DELETE FROM top_saved WHERE id=?", (save_id,)).rowcount}
 
 
 # ---------------------------------------------------------------- our sites (entries)
