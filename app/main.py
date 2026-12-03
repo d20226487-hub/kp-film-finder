@@ -1197,6 +1197,136 @@ def delete_saved(save_id: str):
         return {"deleted": c.execute("DELETE FROM top_saved WHERE id=?", (save_id,)).rowcount}
 
 
+# ---------------------------------------------------------------- intersections («Пересечения» tab)
+
+SERIES_KP_TYPES = {"TV_SERIES", "MINI_SERIES", "TV_SHOW"}
+_SERIES_WORDS = ("сериал", "series", "шоу", "show")
+CROSS_KINDS = ("film", "series")
+
+
+def title_kind(kp_type: Optional[str], type_text: Optional[str] = None) -> str:
+    """'film' or 'series'. The Kinopoisk type wins when known (film store / check results);
+    otherwise the type typed in the site import: «сериал», «шоу»… = series, anything else = film."""
+    if kp_type:
+        return "series" if kp_type in SERIES_KP_TYPES else "film"
+    t = fold(type_text or "")
+    return "series" if any(w in t for w in _SERIES_WORDS) else "film"
+
+
+def _page(items: list, offset: int, limit: int) -> list:
+    return items[max(0, offset): max(0, offset) + max(1, min(limit, 100000))]
+
+
+@app.get("/api/intersect/sites")
+def intersect_sites(kind: str = "film", min_sites: int = 2, pair: str = "", q: str = "",
+                    offset: int = 0, limit: int = 100):
+    """Titles that sit on several of our sites. kind = film | series; pair = "a|b" keeps titles on
+    both of those sites. Also returns per-kind totals, per-site counts and site pairs by overlap."""
+    if kind not in CROSS_KINDS:
+        raise HTTPException(400, "kind: film или series")
+    with db() as c:
+        rows = c.execute("SELECT e.site, e.kinopoisk_id, e.type, e.extra2, f.type AS kp_type, f.name, f.year "
+                         "FROM entries e LEFT JOIN kp_films f ON f.id = e.kinopoisk_id").fetchall()
+    titles: dict[int, dict] = {}
+    for r in rows:
+        t = titles.get(r["kinopoisk_id"])
+        if t is None:
+            t = titles[r["kinopoisk_id"]] = {"kinopoisk_id": r["kinopoisk_id"], "name": r["name"] or r["extra2"] or None,
+                                             "year": r["year"], "kp_type": r["kp_type"], "types": set(), "sites": set()}
+        t["sites"].add(r["site"])
+        t["types"].add(r["type"] or "")
+        if not t["name"] and r["extra2"]:
+            t["name"] = r["extra2"]
+    for t in titles.values():
+        t["kind"] = title_kind(t["kp_type"], " ".join(t["types"]))
+
+    summary = {k: {"titles": 0, "shared": 0} for k in CROSS_KINDS}
+    per_site: dict[str, dict] = {}
+    pairs: dict[tuple, int] = {}
+    for t in titles.values():
+        summary[t["kind"]]["titles"] += 1
+        for site in t["sites"]:
+            per_site.setdefault(site, {"site": site, "film": 0, "series": 0})[t["kind"]] += 1
+        if len(t["sites"]) > 1:
+            summary[t["kind"]]["shared"] += 1
+            if t["kind"] == kind:
+                ss = sorted(t["sites"])
+                for i in range(len(ss)):
+                    for j in range(i + 1, len(ss)):
+                        pairs[(ss[i], ss[j])] = pairs.get((ss[i], ss[j]), 0) + 1
+
+    pair_sites = [p for p in pair.split("|") if p] if pair else []
+    qf = fold(q.strip())
+    hits = [t for t in titles.values()
+            if t["kind"] == kind and len(t["sites"]) >= max(2, min_sites)
+            and all(p in t["sites"] for p in pair_sites)
+            and (not qf or qf in str(t["kinopoisk_id"]) or qf in fold(t["name"] or ""))]
+    hits.sort(key=lambda t: (-len(t["sites"]), fold(t["name"] or "~"), t["kinopoisk_id"]))
+    out = [{"kinopoisk_id": t["kinopoisk_id"], "name": t["name"], "year": t["year"], "kp_type": t["kp_type"],
+            "kind": t["kind"], "sites": sorted(t["sites"])} for t in _page(hits, offset, limit)]
+    return {
+        "summary": summary,
+        "sites": sorted(per_site.values(), key=lambda x: -(x["film"] + x["series"])),
+        "pairs": [{"a": a, "b": b, "count": n} for (a, b), n in sorted(pairs.items(), key=lambda kv: -kv[1])[:300]],
+        "total": len(hits), "items": out,
+    }
+
+
+@app.get("/api/intersect/checks")
+def intersect_checks(ids: str, mode: str = "any", kind: str = "film", q: str = "", offset: int = 0, limit: int = 100):
+    """Films/series found in several of the chosen saved checks. mode = any (in at least two) | all
+    (in every chosen check). Our-site links and statuses are as of now."""
+    if kind not in CROSS_KINDS:
+        raise HTTPException(400, "kind: film или series")
+    if mode not in ("any", "all"):
+        raise HTTPException(400, "mode: any или all")
+    want = list(dict.fromkeys(i for i in ids.split(",") if i.strip()))
+    if len(want) < 2:
+        raise HTTPException(400, "Выберите хотя бы две сохранённые проверки")
+    with db() as c:
+        rows = c.execute(f"SELECT id, label, items FROM top_saved WHERE id IN ({','.join('?' * len(want))})", want).fetchall()
+    if len(rows) < 2:
+        raise HTTPException(404, "Выбранные проверки не найдены (удалены?)")
+    found: dict[int, dict] = {}
+    for r in rows:
+        for it in json.loads(r["items"]):
+            kid = it.get("kinopoisk_id")
+            if not kid:
+                continue
+            f = found.get(kid)
+            if f is None:
+                f = found[kid] = {"item": it, "checks": []}
+            if not any(ch["id"] == r["id"] for ch in f["checks"]):
+                f["checks"].append({"id": r["id"], "label": r["label"]})
+    need = len(rows) if mode == "all" else 2
+    summary = {k: 0 for k in CROSS_KINDS}
+    hits = []
+    qf = fold(q.strip())
+    for kid, f in found.items():
+        if len(f["checks"]) < need:
+            continue
+        it = f["item"]
+        k = title_kind(it.get("kp_type"))
+        summary[k] += 1
+        if k != kind:
+            continue
+        if qf and not (qf in str(kid) or qf in fold(it.get("name") or "") or qf in fold(it.get("name_orig") or "")):
+            continue
+        hits.append(f)
+    hits.sort(key=lambda f: (-len(f["checks"]), -int(((f["item"].get("rating_kp") or 0)) * 10), f["item"].get("kinopoisk_id")))
+    page = _page(hits, offset, limit)
+    sites = sites_for([f["item"]["kinopoisk_id"] for f in page])
+    items = []
+    for f in page:
+        it = dict(f["item"])
+        it["sites"] = sites.get(it["kinopoisk_id"], [])
+        it["checks"] = f["checks"]
+        it["kind"] = kind
+        items.append(it)
+    return {"summary": summary, "checks": [{"id": r["id"], "label": r["label"]} for r in rows],
+            "total": len(hits), "items": items}
+
+
 # ---------------------------------------------------------------- our sites (entries)
 
 class Entry(BaseModel):

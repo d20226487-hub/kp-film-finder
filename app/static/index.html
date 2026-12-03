@@ -146,6 +146,13 @@
   .combo .combo-native { display: none; }
   .combo input { width: 190px; padding-right: 26px; }
   .saved-table { width: 100%; border-collapse: collapse; }
+  #tab-cross h3 { font-size: 13px; margin: 14px 0 6px; }
+  .seg button.active .muted { color: inherit; opacity: .8; }
+  .pair-row { cursor: pointer; }
+  .pair-row:hover td, .pair-row.sel td { background: var(--mute-bg); }
+  .xc-list { max-height: 260px; overflow-y: auto; border: 1px solid var(--line); border-radius: 8px; padding: 4px 8px; }
+  .xc-list label.inline { display: flex; gap: 8px; align-items: center; padding: 4px 0; border-bottom: 1px solid var(--line); }
+  .xc-list label.inline:last-child { border-bottom: 0; }
   .saved-table th, .saved-table td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: middle; }
   .saved-table th.num, .saved-table td.num { text-align: right; }
   .saved-table tr.current td { background: var(--mute-bg); }
@@ -174,6 +181,7 @@
     <button data-tab="top" class="active">Топ фильмов</button>
     <button data-tab="bulk">Массовая проверка</button>
     <button data-tab="sites">Наши сайты</button>
+    <button data-tab="cross">Пересечения</button>
     <button data-tab="settings">Настройки</button>
     <a class="nav-link" href="/docs" target="_blank" rel="noopener">Документация ↗</a>
   </nav>
@@ -342,6 +350,66 @@
       <button class="btn" id="res-next">Далее ›</button>
     </div>
     <div id="res-errors" class="hint err"></div>
+  </section>
+
+  <!-- ============ INTERSECTIONS ============ -->
+  <section id="tab-cross" class="hidden">
+    <div class="card">
+      <h2>Пересечения между нашими сайтами</h2>
+      <div class="small muted" style="margin-bottom:10px">Какие фильмы и сериалы стоят сразу на нескольких наших сайтах (по списку «Наши сайты»). Фильм это или сериал — по типу Кинопоиска, если он известен, иначе по типу из импорта.</div>
+      <div class="seg" id="xs-kind">
+        <button data-kind="film" class="active">Фильмы <span class="muted" id="xs-n-film"></span></button>
+        <button data-kind="series">Сериалы <span class="muted" id="xs-n-series"></span></button>
+      </div>
+      <h3>Пары сайтов</h3>
+      <div class="small muted" style="margin-bottom:6px">Сколько общих тайтлов у каждой пары. Нажмите на пару, чтобы увидеть её общие тайтлы.</div>
+      <div id="xs-pairs" class="small muted">Загрузка…</div>
+      <h3 style="margin-top:18px">Тайтлы на нескольких сайтах</h3>
+      <div class="row" style="margin-bottom:10px">
+        <label>На сайтах ≥ <select id="xs-min"><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option><option value="10">10</option></select></label>
+        <label>Поиск <input id="xs-q" placeholder="название / id"></label>
+        <span id="xs-pair-chip" class="hidden"><span class="badge b-mute" id="xs-pair-label"></span> <button class="btn" id="xs-pair-clear" title="Показать все пары">✕</button></span>
+        <button class="btn" id="xs-export">Экспорт CSV</button>
+        <span class="muted small" id="xs-count"></span>
+      </div>
+      <div class="table-wrap"><table id="xs-table"><thead><tr><th class="num">#</th><th>Название</th><th class="num">Год</th><th class="num">Сайтов</th><th>Сайты</th></tr></thead><tbody></tbody></table></div>
+      <div class="row hidden" id="xs-pager" style="margin-top:10px">
+        <button class="btn" id="xs-prev">‹ Назад</button><span id="xs-page" class="muted"></span><button class="btn" id="xs-next">Далее ›</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Пересечения между сохранёнными проверками</h2>
+      <div class="small muted" style="margin-bottom:10px">Отметьте две или больше сохранённые проверки — покажем фильмы и сериалы, которые встречаются в нескольких из них. Статус видеобазы — на момент проверки, наши сайты — на сегодня.</div>
+      <div class="row" style="margin-bottom:6px">
+        <button class="btn" id="xc-all">Выбрать все</button>
+        <button class="btn" id="xc-none">Снять все</button>
+        <span class="muted small" id="xc-selected"></span>
+      </div>
+      <div id="xc-list" class="xc-list small muted">Загрузка…</div>
+      <div class="row" style="margin:12px 0 10px">
+        <div class="seg" id="xc-mode" style="margin:0">
+          <button data-mode="any" class="active">Хотя бы в двух</button>
+          <button data-mode="all">Во всех выбранных</button>
+        </div>
+        <button class="btn primary" id="xc-run">Показать пересечение</button>
+      </div>
+      <div id="xc-result" class="hidden">
+        <div class="seg" id="xc-kind">
+          <button data-kind="film" class="active">Фильмы <span class="muted" id="xc-n-film"></span></button>
+          <button data-kind="series">Сериалы <span class="muted" id="xc-n-series"></span></button>
+        </div>
+        <div class="row" style="margin-bottom:10px">
+          <label>Поиск <input id="xc-q" placeholder="название / id"></label>
+          <button class="btn" id="xc-export">Экспорт CSV</button>
+          <span class="muted small" id="xc-count"></span>
+        </div>
+        <div class="table-wrap"><table id="xc-table"><thead><tr><th class="num">#</th><th>Название</th><th class="num">Год</th><th class="num">КП</th><th>В проверках</th><th>Видеобаза</th><th>Наши сайты</th></tr></thead><tbody></tbody></table></div>
+        <div class="row hidden" id="xc-pager" style="margin-top:10px">
+          <button class="btn" id="xc-prev">‹ Назад</button><span id="xc-page" class="muted"></span><button class="btn" id="xc-next">Далее ›</button>
+        </div>
+      </div>
+    </div>
   </section>
 
   <!-- ============ SITES ============ -->
@@ -631,9 +699,10 @@ function updateCost() {
 document.querySelectorAll('nav button').forEach(b => b.onclick = () => showTab(b.dataset.tab));
 function showTab(tab) {
   document.querySelectorAll('nav button').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
-  ['top', 'bulk', 'sites', 'settings'].forEach(t => $('#tab-' + t).classList.toggle('hidden', t !== tab));
+  ['top', 'bulk', 'sites', 'cross', 'settings'].forEach(t => $('#tab-' + t).classList.toggle('hidden', t !== tab));
   $('#results').classList.toggle('hidden', !(tab === 'top' && RESULTS.length));
   if (tab === 'sites') loadEntries();
+  if (tab === 'cross') { loadCrossSites(); loadCrossCheckList(); }
   if (tab === 'bulk') { loadBulkJobs(); if (BULK.open) loadBulkResults(); }
   try { localStorage.setItem('tab', tab); } catch (e) {}
 }
@@ -1152,6 +1221,154 @@ $('#saved-list').addEventListener('click', async (e) => {
   } catch (err) { toast(err.message); }
   finally { btn.disabled = false; }
 });
+
+// ---------------- «Пересечения»: between our sites and between saved checks
+const KIND_LABEL = {film: 'фильмы', series: 'сериалы'};
+const CROSS_PER_PAGE = 100;
+function saveCsv(head, rows, label) {
+  const csv = '\uFEFF' + [head].concat(rows).map(r => r.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(';')).join('\n');
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([csv], {type: 'text/csv'}));
+  a.download = exportName(label); a.click();
+}
+function pagerSet(prefix, offset, total) {
+  const pages = Math.max(1, Math.ceil(total / CROSS_PER_PAGE)), page = Math.floor(offset / CROSS_PER_PAGE);
+  $(`#${prefix}-pager`).classList.toggle('hidden', pages <= 1);
+  $(`#${prefix}-page`).textContent = `Страница ${page + 1} из ${pages}`;
+  $(`#${prefix}-prev`).disabled = page === 0;
+  $(`#${prefix}-next`).disabled = page >= pages - 1;
+  $(`#${prefix}-count`).textContent = total ? `Показано ${offset + 1}–${Math.min(offset + CROSS_PER_PAGE, total)} из ${total}` : '';
+}
+
+// --- between our sites
+const XS = {kind: 'film', pair: '', offset: 0};
+function xsParams(extra = {}) {
+  return new URLSearchParams({kind: XS.kind, min_sites: $('#xs-min').value, pair: XS.pair, q: $('#xs-q').value.trim(),
+    offset: XS.offset, limit: CROSS_PER_PAGE, ...extra});
+}
+async function loadCrossSites() {
+  let r;
+  try { r = await api('/api/intersect/sites?' + xsParams()); } catch (e) { $('#xs-pairs').innerHTML = `<span class="err">${esc(e.message)}</span>`; return; }
+  for (const k of ['film', 'series']) $(`#xs-n-${k}`).textContent = `${r.summary[k].shared} на 2+ сайтах из ${r.summary[k].titles}`;
+  $('#xs-pairs').classList.toggle('muted', !r.pairs.length);
+  $('#xs-pairs').innerHTML = !r.pairs.length
+    ? (r.sites.length < 2 ? 'Нужно хотя бы два сайта в «Наших сайтах».' : `Общих ${KIND_LABEL[XS.kind]} у сайтов пока нет.`)
+    : `<table class="saved-table"><thead><tr><th>Сайт</th><th>Сайт</th><th class="num">Общих</th></tr></thead><tbody>${
+        r.pairs.slice(0, 50).map(p => `<tr class="pair-row${XS.pair === p.a + '|' + p.b ? ' sel' : ''}" data-pair="${esc(p.a + '|' + p.b)}"><td>${esc(p.a)}</td><td>${esc(p.b)}</td><td class="num"><b>${p.count}</b></td></tr>`).join('')
+      }</tbody></table>${r.pairs.length > 50 ? `<div class="small muted" style="margin-top:4px">Показаны 50 пар с наибольшим пересечением из ${r.pairs.length}.</div>` : ''}`;
+  $('#xs-pair-chip').classList.toggle('hidden', !XS.pair);
+  $('#xs-pair-label').textContent = XS.pair ? 'Только общие для: ' + XS.pair.split('|').join(' и ') : '';
+  $('#xs-table tbody').innerHTML = r.items.map((t, i) => `<tr>
+      <td class="num muted">${XS.offset + i + 1}</td>
+      <td><a href="https://www.kinopoisk.ru/film/${t.kinopoisk_id}/" target="_blank" rel="noopener">${esc(t.name || '(без названия)')}</a><div class="small muted">id ${t.kinopoisk_id}</div></td>
+      <td class="num">${esc(t.year || '')}</td>
+      <td class="num"><b>${t.sites.length}</b></td>
+      <td><div class="chips">${t.sites.map(x => `<span class="badge b-mute">${esc(x)}</span>`).join('')}</div></td>
+    </tr>`).join('') || `<tr><td colspan="5" class="muted">Нет ${KIND_LABEL[XS.kind]}, которые стоят на нескольких сайтах${XS.pair ? ' этой пары' : ''}.</td></tr>`;
+  pagerSet('xs', XS.offset, r.total);
+}
+const xsReload = () => { XS.offset = 0; loadCrossSites(); };
+document.querySelectorAll('#xs-kind button').forEach(b => b.onclick = () => {
+  XS.kind = b.dataset.kind; XS.pair = '';
+  document.querySelectorAll('#xs-kind button').forEach(x => x.classList.toggle('active', x === b));
+  xsReload();
+});
+$('#xs-pairs').addEventListener('click', (e) => {
+  const tr = e.target.closest('tr[data-pair]');
+  if (!tr) return;
+  XS.pair = XS.pair === tr.dataset.pair ? '' : tr.dataset.pair;
+  xsReload();
+});
+$('#xs-pair-clear').onclick = () => { XS.pair = ''; xsReload(); };
+$('#xs-min').onchange = xsReload;
+let xsTimer; $('#xs-q').oninput = () => { clearTimeout(xsTimer); xsTimer = setTimeout(xsReload, 300); };
+$('#xs-prev').onclick = () => { XS.offset = Math.max(0, XS.offset - CROSS_PER_PAGE); loadCrossSites(); };
+$('#xs-next').onclick = () => { XS.offset += CROSS_PER_PAGE; loadCrossSites(); };
+$('#xs-export').onclick = async () => {
+  try {
+    const r = await api('/api/intersect/sites?' + xsParams({offset: 0, limit: 100000}));
+    saveCsv(['kinopoisk_id', 'Название', 'Год', 'Тип', 'Сайтов', 'Сайты'],
+      r.items.map(t => [t.kinopoisk_id, t.name || '', t.year || '', t.kind === 'series' ? 'Сериал' : 'Фильм', t.sites.length, t.sites.join(', ')]),
+      `Пересечение сайтов, ${KIND_LABEL[XS.kind]}${XS.pair ? ', ' + XS.pair.split('|').join(' + ') : ''}${$('#xs-min').value !== '2' ? ', на ' + $('#xs-min').value + '+ сайтах' : ''}`);
+  } catch (e) { toast(e.message); }
+};
+
+// --- between saved checks
+const XC = {kind: 'film', mode: 'any', offset: 0, ids: null};
+let XC_CHECKS = [];
+async function loadCrossCheckList() {
+  try { XC_CHECKS = await api('/api/saved'); } catch (e) { $('#xc-list').innerHTML = `<span class="err">${esc(e.message)}</span>`; return; }
+  const checked = new Set([...document.querySelectorAll('#xc-list input:checked')].map(i => i.value));
+  $('#xc-list').classList.toggle('muted', !XC_CHECKS.length);
+  $('#xc-list').innerHTML = XC_CHECKS.length < 2
+    ? 'Нужно хотя бы две сохранённые проверки: сделайте ещё одну проверку на вкладке «Топ фильмов».'
+    : XC_CHECKS.map(r => `<label class="inline"><input type="checkbox" value="${esc(r.id)}"${checked.has(r.id) ? ' checked' : ''}>
+        <span>${r.mode === 'collection' ? '<span class="muted">Подборка ·</span> ' : ''}${esc(r.label)} <span class="muted">· ${fmtTime(r.updated_at)} · фильмов: ${r.count}</span></span></label>`).join('');
+  xcSelected();
+}
+function xcSelected() {
+  const n = document.querySelectorAll('#xc-list input:checked').length;
+  $('#xc-selected').textContent = n ? `Выбрано: ${n}` : '';
+  $('#xc-run').disabled = n < 2;
+}
+$('#xc-list').addEventListener('change', xcSelected);
+$('#xc-all').onclick = () => { document.querySelectorAll('#xc-list input').forEach(i => i.checked = true); xcSelected(); };
+$('#xc-none').onclick = () => { document.querySelectorAll('#xc-list input').forEach(i => i.checked = false); xcSelected(); };
+document.querySelectorAll('#xc-mode button').forEach(b => b.onclick = () => {
+  XC.mode = b.dataset.mode;
+  document.querySelectorAll('#xc-mode button').forEach(x => x.classList.toggle('active', x === b));
+  if (XC.ids) { XC.offset = 0; loadCrossChecks(); }
+});
+function xcParams(extra = {}) {
+  return new URLSearchParams({ids: XC.ids.join(','), mode: XC.mode, kind: XC.kind, q: $('#xc-q').value.trim(),
+    offset: XC.offset, limit: CROSS_PER_PAGE, ...extra});
+}
+async function loadCrossChecks() {
+  let r;
+  try { r = await api('/api/intersect/checks?' + xcParams()); } catch (e) { toast(e.message); return; }
+  $('#xc-result').classList.remove('hidden');
+  for (const k of ['film', 'series']) $(`#xc-n-${k}`).textContent = `(${r.summary[k]})`;
+  $('#xc-table tbody').innerHTML = r.items.map((it, i) => {
+    const vb = it.vb;
+    const db = it.vb_error ? '<span class="badge b-bad">ошибка</span>' : !vb || !vb.in_db ? '<span class="muted">нет в базе</span>'
+      : `<span class="small"><b>${vb.videos}</b> ${plural(vb.videos, 'перевод', 'перевода', 'переводов')}</span>`;
+    return `<tr>
+      <td class="num muted">${XC.offset + i + 1}</td>
+      <td><a href="https://www.kinopoisk.ru/film/${it.kinopoisk_id}/" target="_blank" rel="noopener">${esc(it.name || '(без названия)')}</a>
+        <div class="small muted">${it.name_orig && it.name_orig !== it.name ? esc(it.name_orig) + ' · ' : ''}id ${it.kinopoisk_id}${it.genres && it.genres.length ? ' · ' + esc(it.genres.slice(0, 3).join(', ')) : ''}</div></td>
+      <td class="num">${esc(it.year || '')}</td>
+      <td class="num">${it.rating_kp ?? '—'}</td>
+      <td><div class="chips">${it.checks.map(ch => `<span class="badge b-mute">${esc(ch.label)}</span>`).join('')}</div></td>
+      <td>${db}</td>
+      <td><div class="chips">${(it.sites || []).map(x => `<span class="badge b-mute">${esc(x.site)}</span>`).join('') || '<span class="muted">—</span>'}</div></td>
+    </tr>`;
+  }).join('') || `<tr><td colspan="7" class="muted">В выбранных проверках нет общих ${KIND_LABEL[XC.kind]}${XC.mode === 'all' ? ' (во всех сразу)' : ''}.</td></tr>`;
+  pagerSet('xc', XC.offset, r.total);
+}
+$('#xc-run').onclick = () => {
+  XC.ids = [...document.querySelectorAll('#xc-list input:checked')].map(i => i.value);
+  if (XC.ids.length < 2) { toast('Выберите хотя бы две проверки'); return; }
+  XC.offset = 0; loadCrossChecks();
+};
+document.querySelectorAll('#xc-kind button').forEach(b => b.onclick = () => {
+  XC.kind = b.dataset.kind;
+  document.querySelectorAll('#xc-kind button').forEach(x => x.classList.toggle('active', x === b));
+  if (XC.ids) { XC.offset = 0; loadCrossChecks(); }
+});
+let xcTimer; $('#xc-q').oninput = () => { clearTimeout(xcTimer); xcTimer = setTimeout(() => { if (XC.ids) { XC.offset = 0; loadCrossChecks(); } }, 300); };
+$('#xc-prev').onclick = () => { XC.offset = Math.max(0, XC.offset - CROSS_PER_PAGE); loadCrossChecks(); };
+$('#xc-next').onclick = () => { XC.offset += CROSS_PER_PAGE; loadCrossChecks(); };
+$('#xc-export').onclick = async () => {
+  if (!XC.ids) return;
+  try {
+    const r = await api('/api/intersect/checks?' + xcParams({offset: 0, limit: 100000}));
+    saveCsv(['kinopoisk_id', 'Название', 'Оригинальное название', 'Год', 'Тип', 'Рейтинг КП', 'Проверок', 'В проверках', 'В базе', 'Переводов', 'Наши сайты'],
+      r.items.map(it => [it.kinopoisk_id, it.name || '', it.name_orig || '', it.year || '', TYPE_LABEL[it.kp_type] || it.kp_type || '', it.rating_kp ?? '',
+        it.checks.length, it.checks.map(ch => ch.label).join(' | '), it.vb ? (it.vb.in_db ? 1 : 0) : '', it.vb ? it.vb.videos : '',
+        (it.sites || []).map(x => x.site).join(', ')]),
+      `Пересечение проверок, ${KIND_LABEL[XC.kind]}, ${XC.mode === 'all' ? 'во всех' : 'хотя бы в двух'} из ${XC.ids.length}`);
+  } catch (e) { toast(e.message); }
+};
 
 // ---------------- bulk check: persistent background jobs on the server
 const BULK = {jobs: [], open: null, status: '', offset: 0, limit: 100, timer: null, lastResultsAt: 0};
