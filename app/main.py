@@ -1041,6 +1041,14 @@ async def kp_quota():
     return out
 
 
+# country IDs that exist in Kinopoisk's list but find no films (checked 03.12.2026, also on the VPS):
+# the same countries are found under their other names, Беларусь (128) and Кыргызстан (65)
+FILTER_HIDDEN_COUNTRIES = {
+    235,  # Белоруссия
+    236,  # Киргизия
+}
+
+
 @app.get("/api/kp/filters")
 async def kp_filters():
     """Genre and country ids for the filter mode (cached for a week)."""
@@ -1051,7 +1059,8 @@ async def kp_filters():
     except ApiError as e:
         raise HTTPException(502, str(e))
     genres = sorted((g for g in data.get("genres", []) if g.get("genre")), key=lambda g: g["genre"])
-    countries = sorted((c for c in data.get("countries", []) if c.get("country")), key=lambda c: c["country"])
+    countries = sorted((c for c in data.get("countries", []) if c.get("country") and c.get("id") not in FILTER_HIDDEN_COUNTRIES),
+                       key=lambda c: c["country"])
     return {"genres": genres, "countries": countries}
 
 
