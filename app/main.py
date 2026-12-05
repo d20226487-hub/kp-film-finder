@@ -79,6 +79,12 @@ PK_LIST_PATH = "/v1.4/list"
 PK_MOVIE_PATH = "/v1.4/movie"
 PK_PAGE_SIZE = 250            # the API's maximum per page
 PK_MAX_PAGE = 10              # demo/free plan: only the first 10 pages of any query
+PK_ID_RANGE = (250, 99_999_999)   # /v1.4/movie?id=…: one id outside this range makes the whole request fail
+# fields a bulk check asks for: smaller answers, and IMDb ID / premiere, which the default answer leaves out
+PK_DETAIL_FIELDS = ["id", "name", "alternativeName", "enName", "year", "type", "isSeries", "rating", "genres", "countries",
+                    "poster", "ageRating", "premiere", "externalId", "description", "shortDescription",
+                    "movieLength", "seriesLength", "persons"]
+PK_TOP_ACTORS = 10            # actors kept per film, in Kinopoisk's order (all directors are kept)
 PK_DAILY_LIMIT = 200          # free plan: requests per day (shown next to our own count)
 PK_CATALOG_TTL = 7 * 24 * 3600
 PK_CATEGORY_ORDER = ["Фильмы", "Сериалы", "Жанры", "Критика", "Премии", "Сборы",
@@ -109,7 +115,8 @@ def init_db():
             CREATE TABLE IF NOT EXISTS kp_films (
                 id INTEGER PRIMARY KEY, name TEXT, name_orig TEXT, year TEXT, type TEXT,
                 rating_kp REAL, rating_imdb REAL, genres TEXT, countries TEXT, updated_at INTEGER,
-                imdb_id TEXT, description TEXT, age_limit TEXT, duration INTEGER, poster_small TEXT, poster_url TEXT
+                imdb_id TEXT, description TEXT, age_limit TEXT, duration INTEGER, poster_small TEXT, poster_url TEXT,
+                directors TEXT, actors TEXT, pk_full INTEGER
             );
             -- where each Top query stopped, so the next run can continue from the following page
             CREATE TABLE IF NOT EXISTS top_progress (
@@ -246,7 +253,10 @@ def api_reference():
 
 
 KP_FILM_EXTRA_COLUMNS = {"imdb_id": "TEXT", "description": "TEXT", "age_limit": "TEXT", "duration": "INTEGER",
-                         "poster_small": "TEXT", "poster_url": "TEXT"}
+                         "poster_small": "TEXT", "poster_url": "TEXT",
+                         # NULL = people never asked for (Kinopoisk lists have none); "[]" = asked, none listed
+                         "directors": "TEXT", "actors": "TEXT",
+                         "pk_full": "INTEGER"}  # 1 = full details (with people) received from ПоискКино
 KP_FILM_DROPPED_COLUMNS = ("cover_url", "logo_url")  # of the images, only poster links are kept (for CSV)
 
 
@@ -394,7 +404,8 @@ class FatalApiError(ApiError):
     """Wrong or missing token: retrying other films is pointless, a bulk job must stop."""
 
 
-async def pk_get(client: httpx.AsyncClient, s: dict, path: str, params: dict, use_cache=True, ttl: int | None = None):
+async def pk_get(client: httpx.AsyncClient, s: dict, path: str, params: dict, use_cache=True, ttl: int | None = None,
+                 store=True):
     """GET from ПоискКино (poiskkino.dev). Same caching as kp_get; every real call is counted
     (free plan: PK_DAILY_LIMIT requests a day)."""
     if not s["pk_token"]:
@@ -424,7 +435,8 @@ async def pk_get(client: httpx.AsyncClient, s: dict, path: str, params: dict, us
     if r.status_code >= 400:
         raise ApiError(f"ПоискКино: HTTP {r.status_code}: {detail()}")
     data = r.json()
-    cache_set(key, data)
+    if store:  # bulk detail lookups keep their results in kp_films instead of caching ~0.5 MB answers
+        cache_set(key, data)
     return data
 
 
@@ -622,13 +634,19 @@ async def vb_lookup(vb: VbClient, s: dict, kp_id: int, use_cache=True, store=Tru
 
 # ---------------------------------------------------------------- matching with our sites
 
+def people_json(names) -> Optional[str]:
+    """None when the source had no people at all (keeps what is stored), else a JSON list."""
+    return None if names is None else json.dumps(list(names), ensure_ascii=False)
+
+
 def save_kp_films(items: list[dict]):
     """Remember film details from Kinopoisk responses (genres, countries, ratings, titles)."""
     rows = [(it["kinopoisk_id"], it.get("name"), it.get("name_orig"), str(it["year"]) if it.get("year") else None,
              it.get("kp_type"), it.get("rating_kp"), it.get("rating_imdb"),
              json.dumps(it.get("genres") or [], ensure_ascii=False), json.dumps(it.get("countries") or [], ensure_ascii=False),
              int(time.time()), it.get("imdb_id"), it.get("description"), it.get("age_limit"), it.get("duration"),
-             it.get("poster_small"), it.get("poster_url"))
+             it.get("poster_small"), it.get("poster_url"),
+             people_json(it.get("directors")), people_json(it.get("actors")), it.get("pk_full"))
             for it in items if it.get("kinopoisk_id")]
     if not rows:
         return
@@ -636,8 +654,9 @@ def save_kp_films(items: list[dict]):
         # keep known values when a newer response lacks them (premieres have no ratings, for example)
         c.executemany(
             """INSERT INTO kp_films(id, name, name_orig, year, type, rating_kp, rating_imdb, genres, countries, updated_at,
-                                   imdb_id, description, age_limit, duration, poster_small, poster_url)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                                   imdb_id, description, age_limit, duration, poster_small, poster_url, directors, actors,
+                                   pk_full)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                ON CONFLICT(id) DO UPDATE SET
                  name=COALESCE(excluded.name, name), name_orig=COALESCE(excluded.name_orig, name_orig),
                  year=COALESCE(excluded.year, year), type=COALESCE(excluded.type, type),
@@ -647,6 +666,8 @@ def save_kp_films(items: list[dict]):
                  imdb_id=COALESCE(excluded.imdb_id, imdb_id), description=COALESCE(excluded.description, description),
                  age_limit=COALESCE(excluded.age_limit, age_limit), duration=COALESCE(excluded.duration, duration),
                  poster_small=COALESCE(excluded.poster_small, poster_small), poster_url=COALESCE(excluded.poster_url, poster_url),
+                 directors=COALESCE(excluded.directors, directors), actors=COALESCE(excluded.actors, actors),
+                 pk_full=COALESCE(excluded.pk_full, pk_full),
                  updated_at=excluded.updated_at""", rows)
 
 
@@ -782,6 +803,19 @@ PK_TYPES = {"movie": "FILM", "cartoon": "FILM", "tv-series": "TV_SERIES", "anima
             "mini-series": "MINI_SERIES", "tv-show": "TV_SHOW"}
 
 
+def people(f: dict, profession: str, limit: Optional[int] = None) -> Optional[list[str]]:
+    """Names of a ПоискКино film's people of one profession, in Kinopoisk's order.
+    None when the answer carried no people at all (the request did not ask for them)."""
+    if "persons" not in f:
+        return None
+    names: list[str] = []
+    for p in f.get("persons") or []:
+        name = (p.get("name") or p.get("enName") or "").strip()
+        if p.get("enProfession") == profession and name and name not in names:
+            names.append(name)
+    return names[:limit] if limit else names
+
+
 def pk_item(f: dict, rank: int) -> dict:
     """A ПоискКино movie in the same shape as kp_item (tables, CSV and the film store read it).
     Collection results carry no premiere, IMDb ID or people: those stay empty."""
@@ -813,6 +847,9 @@ def pk_item(f: dict, rank: int) -> dict:
         "description": f.get("description") or f.get("shortDescription"),
         "age_limit": f"age{age}" if age not in (None, "") else None,
         "duration": f.get("movieLength") or f.get("seriesLength"),
+        "directors": people(f, "director"),
+        "actors": people(f, "actor", PK_TOP_ACTORS),
+        "pk_full": 1 if "persons" in f else None,  # asked with PK_DETAIL_FIELDS: description, people… are complete
     }
 
 
@@ -897,7 +934,9 @@ async def run_top_job(job: dict, req: "TopReq", use_cache: bool):
                         else:
                             data = await pk_get(client, s, PK_MOVIE_PATH, {
                                 "lists": req.collection, "page": p, "limit": PK_PAGE_SIZE,
-                                "sortField": "votes.kp", "sortType": "-1"}, use_cache)
+                                "sortField": "votes.kp", "sortType": "-1",
+                                # people, IMDb ID and premiere are not in the default answer
+                                "selectFields": PK_DETAIL_FIELDS}, use_cache)
                     except ApiError as e:
                         if p == start:
                             raise
@@ -1134,6 +1173,79 @@ async def start_retry(req: RetryReq):
     job = new_job("retry")
     spawn(run_retry_job(job, ids, req.save_id))
     return {"id": job["id"]}
+
+
+class PeopleReq(BaseModel):
+    ids: list[int]
+    save_id: Optional[str] = None  # saved check these films belong to: gets the details too
+
+
+# what «Дополнить данные о фильмах» may fill in; a value already in the table is never replaced
+DETAIL_KEYS = ["description", "age_limit", "duration", "rating_kp", "rating_imdb", "kp_type", "imdb_id",
+               "premiere_ru", "directors", "actors"]
+
+
+def fill_empty(item: dict, details: dict):
+    for k in DETAIL_KEYS:
+        if item.get(k) in (None, "") and details.get(k) not in (None, ""):
+            item[k] = details[k]
+    item["pk_full"] = 1  # asked: the button does not offer this film again
+
+
+def update_saved_details(save_id: str, details: dict[int, dict]):
+    """Details filled in later («Фильтр», «Премьеры») are written into the saved check too."""
+    with db() as c:
+        row = c.execute("SELECT items FROM top_saved WHERE id=?", (save_id,)).fetchone()
+        if not row:
+            return
+        items = json.loads(row["items"])
+        for it in items:
+            d = details.get(it.get("kinopoisk_id"))
+            if d is not None:
+                fill_empty(it, d)
+        c.execute("UPDATE top_saved SET items=? WHERE id=?", (json.dumps(items, ensure_ascii=False), save_id))
+
+
+@app.post("/api/top/people")
+async def top_details(req: PeopleReq):
+    """Description, age rating, duration, ratings, type, IMDb ID, directors and the first actors for films
+    whose list lacked them (Kinopoisk's «Фильтр» and «Премьеры»): one ПоискКино request per 250 films;
+    films whose full details are already known cost nothing."""
+    lo, hi = PK_ID_RANGE
+    ids = list(dict.fromkeys(i for i in req.ids if lo <= i <= hi))
+    if not ids or len(ids) > 5000:
+        raise HTTPException(400, "Укажите от 1 до 5000 фильмов")
+    loads = lambda v: json.loads(v) if v else []  # noqa: E731
+    details: dict[int, dict] = {}
+    with db() as c:
+        for i in range(0, len(ids), 500):
+            chunk = ids[i:i + 500]
+            for r in c.execute(f"SELECT * FROM kp_films WHERE pk_full=1 AND id IN ({','.join('?' * len(chunk))})", chunk):
+                details[r["id"]] = {"description": r["description"], "age_limit": r["age_limit"], "duration": r["duration"],
+                                    "rating_kp": r["rating_kp"], "rating_imdb": r["rating_imdb"], "kp_type": r["type"],
+                                    "imdb_id": r["imdb_id"], "directors": loads(r["directors"]), "actors": loads(r["actors"])}
+    ask = [i for i in ids if i not in details]
+    s, requests, error, missing = get_settings(), 0, None, 0
+    async with httpx.AsyncClient(timeout=90) as client:
+        for i in range(0, len(ask), PK_PAGE_SIZE):
+            chunk = ask[i:i + PK_PAGE_SIZE]
+            try:
+                data = await pk_get(client, s, PK_MOVIE_PATH, {"id": chunk, "limit": PK_PAGE_SIZE, "page": 1,
+                                                               "selectFields": PK_DETAIL_FIELDS}, use_cache=False, store=False)
+            except (ApiError, httpx.HTTPError) as e:
+                error = str(e)  # e.g. the daily limit ran out midway: keep what was found so far
+                break
+            requests += 1
+            items = {it["kinopoisk_id"]: it for it in (pk_item(d, 0) for d in data.get("docs") or [] if d.get("id"))}
+            save_kp_films(list(items.values()))
+            for fid in chunk:  # a film ПоискКино does not have gets empty people: not offered again
+                details[fid] = items.get(fid) or {"directors": [], "actors": []}
+                missing += fid not in items
+    if req.save_id and details:
+        update_saved_details(req.save_id, details)
+    out = {str(k): {key: v.get(key) for key in DETAIL_KEYS} for k, v in details.items()}
+    found = sum(1 for v in details.values() if v.get("description") or v.get("directors") or v.get("actors"))
+    return {"details": out, "requests": requests, "asked": len(ask), "found": found, "missing": missing, "error": error}
 
 
 @app.get("/api/jobs/{job_id}")
@@ -1529,6 +1641,70 @@ _JANITOR: set = set()
 async def _start_cache_janitor():
     t = asyncio.create_task(_cache_janitor())
     _JANITOR.add(t)
+
+
+# ---------------------------------------------------------------- disk usage
+
+STORAGE_PARTS = [  # (table, label); every other table is counted under «Прочее»
+    ("bulk_items", "Массовые проверки"),
+    ("top_saved", "Сохранённые проверки («Топ фильмов»)"),
+    ("cache", "Кэш ответов API"),
+    ("kp_films", "Данные о фильмах"),
+    ("entries", "Наши сайты"),
+]
+
+
+def _content_bytes(c, table: str, where: str = "", args: tuple = ()) -> int:
+    """Approximate stored size of a table's rows: the length of every value plus ~40 bytes a row."""
+    cols = [r["name"] for r in c.execute(f"PRAGMA table_info({table})")]
+    expr = " + ".join(f"LENGTH(COALESCE({col}, ''))" for col in cols) or "0"
+    row = c.execute(f"SELECT COALESCE(SUM({expr}), 0) + 40 * COUNT(*) FROM {table} {where}", args).fetchone()
+    return int(row[0])
+
+
+@app.get("/api/storage")
+def storage():
+    """Space used by the database: the whole file, each part, and the biggest checks.
+    Per-table figures are exact where SQLite can report them (dbstat: the Docker image), estimates otherwise."""
+    files = [DB_PATH, DB_PATH + "-wal", DB_PATH + "-shm"]
+    with db() as c:
+        page = c.execute("PRAGMA page_size").fetchone()[0]
+        free = c.execute("PRAGMA freelist_count").fetchone()[0] * page
+        owner = {r["name"]: r["tbl_name"] for r in c.execute("SELECT name, tbl_name FROM sqlite_master WHERE type IN ('table','index')")}
+        exact: dict[str, int] = {}
+        try:  # pages of each table plus its indexes
+            for r in c.execute("SELECT name, SUM(pgsize) AS b FROM dbstat GROUP BY name"):
+                t = owner.get(r["name"], r["name"])
+                exact[t] = exact.get(t, 0) + r["b"]
+        except sqlite3.OperationalError:
+            exact = {}
+        parts, counted = [], 0
+        for table, label in STORAGE_PARTS:
+            n = c.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+            b = exact.get(table) if exact else _content_bytes(c, table)
+            counted += b or 0
+            parts.append({"key": table, "label": label, "bytes": b or 0, "rows": n})
+        jobs = []
+        for r in c.execute("SELECT id, source, created_at, total FROM bulk_jobs ORDER BY created_at DESC"):
+            jobs.append({"id": r["id"], "source": r["source"], "created_at": r["created_at"], "films": r["total"],
+                         "bytes": _content_bytes(c, "bulk_items", "WHERE job_id=?", (r["id"],))})
+        saved = [{"id": r["id"], "label": r["label"], "updated_at": r["updated_at"], "films": r["count"],
+                  "bytes": r["b"] + 200}
+                 for r in c.execute("SELECT id, label, updated_at, count, LENGTH(items) AS b FROM top_saved ORDER BY updated_at DESC")]
+    file_bytes = sum(os.path.getsize(f) for f in files if os.path.exists(f))
+    if exact:  # bulk_items is one table: share its exact size out by each check's content
+        total_est = sum(j["bytes"] for j in jobs) or 1
+        bulk_exact = next(p["bytes"] for p in parts if p["key"] == "bulk_items")
+        for j in jobs:
+            j["bytes"] = round(bulk_exact * j["bytes"] / total_est)
+        saved_est = sum(x["bytes"] for x in saved) or 1
+        saved_exact = next(p["bytes"] for p in parts if p["key"] == "top_saved")
+        for x in saved:
+            x["bytes"] = round(saved_exact * x["bytes"] / saved_est)
+    return {"file_bytes": file_bytes, "free_bytes": free, "exact": bool(exact), "parts": parts,
+            "other_bytes": max(0, file_bytes - free - counted) if exact else None,
+            "bulk_jobs": jobs, "saved": saved,
+            "bulk_total": sum(j["bytes"] for j in jobs), "saved_total": sum(x["bytes"] for x in saved)}
 
 
 @app.post("/api/cache/clear")

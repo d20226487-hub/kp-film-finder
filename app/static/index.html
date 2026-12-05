@@ -254,7 +254,7 @@
       <div class="progress big hidden" id="top-progress" role="progressbar" aria-label="Ход проверки" aria-valuemin="0" aria-valuemax="100"><div></div></div>
     </div>
     <div class="card" id="saved-card">
-      <h2>Сохранённые проверки</h2>
+      <h2>Сохранённые проверки <span class="small muted" id="saved-size" style="font-weight:normal"></span></h2>
       <div class="small muted" style="margin-bottom:10px">Каждая проверка в «Топ фильмов» сохраняется сама: её можно открыть в таблице или скачать CSV в любой момент. «Продолжить» дописывает фильмы в ту же сохранённую проверку. Проверки хранятся, пока вы их не удалите (✕).</div>
       <div id="saved-list" class="small muted">Загрузка…</div>
       <div class="row hidden" id="saved-pager" style="margin-top:10px">
@@ -286,15 +286,18 @@
         <div class="msel-sum" id="bs-sum"></div>
       </div>
       <div class="row" style="margin-top:10px">
+        <label class="inline" title="Название, год, жанры, страны, рейтинги, описание и т. д. для каждого фильма — как в «Топ фильмов». До 250 фильмов за один запрос; уже известные приложению фильмы запросов не тратят."><input id="bulk-details" type="checkbox" checked> Загрузить данные о фильмах (ПоискКино)</label>
         <label class="inline"><input id="bulk-refresh" type="checkbox"> Без кэша</label>
         <button class="btn primary" id="bulk-run">Запустить проверку</button>
+      </div>
+      <div class="small muted" id="bulk-est" style="margin-top:6px">
       </div>
       <div class="hint">Проверка идёт в фоне на сервере: страницу можно закрыть, а после перезапуска сервера проверка продолжится с того же места. Скорость зависит от видеобазы и настройки «Параллельных запросов».</div>
       <div id="bulk-status" class="hint"></div>
     </div>
 
     <div class="card">
-      <h2>Проверки</h2>
+      <h2>Проверки <span class="small muted" id="bulk-size" style="font-weight:normal"></span></h2>
       <div class="table-wrap"><table id="bulk-jobs"><thead><tr>
         <th>Создана</th><th>Что проверяем</th><th>Прогресс</th><th>Скорость</th><th>Статус</th><th></th>
       </tr></thead><tbody></tbody></table></div>
@@ -336,6 +339,7 @@
     <div class="row" style="margin-bottom:12px">
       <button class="btn" id="export-results">Экспорт CSV</button>
       <button class="btn" id="copy-ids">Копировать ID</button>
+      <button class="btn hidden" id="fill-people" title="Запросить у ПоискКино описание, возраст, длительность, режиссёров и первых 10 актёров (и рейтинги, тип, IMDb ID, если их нет) для фильмов из режимов «Фильтр» и «Премьеры». Один запрос на 250 фильмов; уже заполненные значения не меняются."></button>
       <button class="btn hidden" id="retry-errors" title="Повторно запросить видеобазу только для фильмов с ошибкой. Запросы к Кинопоиску не тратятся."></button>
       <span class="muted small" id="f-count"></span>
     </div>
@@ -508,6 +512,10 @@
         <label>Хранить ответы API в кэше (часов, 0 = выкл.) <input id="s-cache_hours" type="number" min="0" step="1"></label>
         <label>Параллельных запросов к видеобазе <input id="s-concurrency" type="number" min="1" max="20"></label>
       </div>
+    </div>
+    <div class="card">
+      <h2>Место на диске <button class="btn small" id="st-refresh" title="Пересчитать">↻</button></h2>
+      <div id="st-body" class="small muted">Загрузка…</div>
     </div>
     <div class="row">
       <button class="btn primary" id="s-save">Сохранить</button>
@@ -695,6 +703,34 @@ function updateCost() {
   $('#top-cont-cost').textContent = done ? '' : `${cap1(range(next, m))}, ${cost(m)}`;
 }
 
+// ---------------- disk usage: whole database, each part, the biggest checks
+const fmtBytes = (b) => b == null ? '—' : b < 1024 ? `${b} Б` : b < 1048576 ? `${(b / 1024).toFixed(0)} КБ`
+  : b < 1073741824 ? `${(b / 1048576).toFixed(1).replace('.', ',')} МБ` : `${(b / 1073741824).toFixed(2).replace('.', ',')} ГБ`;
+let storageAt = 0;
+async function loadStorage(force = false) {
+  if (!force && Date.now() - storageAt < 30000) return;  // tab switches don't recount more than twice a minute
+  storageAt = Date.now();
+  let r; try { r = await api('/api/storage'); } catch (e) { $('#st-body').textContent = e.message; return; }
+  const approx = r.exact ? '' : '≈ ';
+  $('#bulk-size').textContent = r.bulk_jobs.length ? `· занимают ${approx}${fmtBytes(r.bulk_total)}` : '';
+  $('#saved-size').textContent = r.saved.length ? `· занимают ${approx}${fmtBytes(r.saved_total)}` : '';
+  const big = [...r.bulk_jobs.map(j => ({...j, kind: 'Массовая', name: j.source, at: j.created_at})),
+               ...r.saved.map(x => ({...x, kind: 'Сохранённая', name: x.label, at: x.updated_at}))]
+    .sort((a, b) => b.bytes - a.bytes).slice(0, 10);
+  $('#st-body').innerHTML = `
+    <div style="margin-bottom:8px">Файл базы: <b style="color:var(--text)">${fmtBytes(r.file_bytes)}</b>${r.free_bytes > 1048576 ? ` · из них свободно внутри файла ${fmtBytes(r.free_bytes)} (используется снова; «Очистить кэш» сжимает файл)` : ''}</div>
+    <table><thead><tr><th>Что</th><th class="num">Записей</th><th class="num">Размер</th></tr></thead><tbody>
+      ${r.parts.map(p => `<tr><td>${esc(p.label)}</td><td class="num">${fmtNum(p.rows)}</td><td class="num">${approx}${fmtBytes(p.bytes)}</td></tr>`).join('')}
+      ${r.other_bytes ? `<tr><td>Прочее (настройки, служебные таблицы)</td><td></td><td class="num">${fmtBytes(r.other_bytes)}</td></tr>` : ''}
+    </tbody></table>
+    ${big.length ? `<div style="margin:12px 0 6px">Самые большие проверки:</div>
+    <table><thead><tr><th>Проверка</th><th>Вид</th><th class="num">Фильмов</th><th class="num">Размер</th></tr></thead><tbody>
+      ${big.map(x => `<tr><td>${esc(x.name || '')} <span class="muted">${fmtTime(x.at)}</span></td><td>${x.kind}</td><td class="num">${fmtNum(x.films || 0)}</td><td class="num">${approx}${fmtBytes(x.bytes)}</td></tr>`).join('')}
+    </tbody></table>` : ''}
+    <div style="margin-top:8px">${r.exact ? 'Размеры точные (по страницам базы).' : 'Размеры приблизительные: на этом компьютере SQLite не сообщает точный размер таблиц (на VPS в Docker — точные).'} Освободить место: удалите ненужные проверки (✕).</div>`;
+}
+$('#st-refresh').onclick = () => loadStorage(true);
+
 // ---------------- tabs
 document.querySelectorAll('nav button').forEach(b => b.onclick = () => showTab(b.dataset.tab));
 function showTab(tab) {
@@ -703,7 +739,8 @@ function showTab(tab) {
   $('#results').classList.toggle('hidden', !(tab === 'top' && RESULTS.length));
   if (tab === 'sites') loadEntries();
   if (tab === 'cross') { loadCrossSites(); loadCrossCheckList(); }
-  if (tab === 'bulk') { loadBulkJobs(); if (BULK.open) loadBulkResults(); }
+  if (tab === 'bulk') { loadBulkJobs(); if (BULK.open) loadBulkResults(); loadStorage(); }
+  if (tab === 'top' || tab === 'settings') loadStorage();
   try { localStorage.setItem('tab', tab); } catch (e) {}
 }
 
@@ -849,6 +886,34 @@ async function retryErrors() {
   finally { btn.disabled = false; setTopBusy(false); $('#retry-box').classList.add('hidden'); renderResults(); }
 }
 $('#retry-errors').onclick = retryErrors;
+// films whose source list had no people (Kinopoisk's «Фильтр», «Премьеры»): undefined/null, while [] = asked, none
+// films whose source list lacked details (Kinopoisk's «Фильтр», «Премьеры»); pk_full = already filled from ПоискКино
+const noPeopleItems = () => RES_KIND === 'top'
+  ? RESULTS.filter(it => !it.pk_full && (it.actors == null || !it.description) && it.kinopoisk_id >= 250 && it.kinopoisk_id <= 99999999) : [];
+const DETAIL_KEYS = ['description', 'age_limit', 'duration', 'rating_kp', 'rating_imdb', 'kp_type', 'imdb_id', 'premiere_ru', 'directors', 'actors'];
+async function fillPeople() {
+  const target = RESULTS, ids = noPeopleItems().map(it => it.kinopoisk_id);
+  if (!ids.length) return;
+  const btn = $('#fill-people'), status = $('#top-status');
+  btn.disabled = true; btn.textContent = 'Запрашиваем данные о фильмах…'; setTopBusy(true);
+  try {
+    const r = await api('/api/top/people', {method: 'POST', body: {ids, save_id: RESULTS_SAVED_ID}});
+    if (RESULTS !== target) return;  // another check replaced the results meanwhile
+    let withDescr = 0;
+    RESULTS.forEach(it => {
+      const d = r.details[it.kinopoisk_id];
+      if (!d) return;
+      DETAIL_KEYS.forEach(k => { if ((it[k] == null || it[k] === '') && d[k] != null && d[k] !== '') it[k] = d[k]; });  // never replace
+      it.pk_full = 1;
+      if (it.description) withDescr++;
+    });
+    fillResultFilters();
+    status.textContent = `Данные о фильмах: найдены для ${fmtNum(r.found)} из ${fmtNum(ids.length)} (с описанием: ${fmtNum(withDescr)}), запросов к ПоискКино: ${r.requests}.`
+      + (r.error ? ` Остановлено: ${r.error}. Нажмите кнопку ещё раз позже, найденное сохранено.` : '');
+  } catch (e) { status.innerHTML = `<span class="err">${esc(e.message)}</span>`; }
+  finally { btn.disabled = false; setTopBusy(false); renderResults(); loadQuota(); }
+}
+$('#fill-people').onclick = fillPeople;
 async function runJob(kind, startPath, body, append = false) {
   const btn = $(`#${kind}-run`), status = $(`#${kind}-status`), prog = $(`#${kind}-progress`);
   setTopBusy(true); prog.classList.remove('hidden'); status.textContent = 'Запуск…';
@@ -1117,6 +1182,12 @@ function renderResults() {
   $('#res-page').textContent = `Страница ${RES_PAGE + 1} из ${pageCount}`;
   $('#res-prev').disabled = RES_PAGE === 0;
   $('#res-next').disabled = RES_PAGE >= pageCount - 1;
+  const noPeople = noPeopleItems().length, peopleBtn = $('#fill-people');
+  peopleBtn.classList.toggle('hidden', !noPeople);
+  if (!peopleBtn.disabled) {
+    const req = Math.ceil(noPeople / 250);
+    peopleBtn.textContent = `Дополнить данные о фильмах (${fmtNum(noPeople)}) · ≈ ${req} ${plural(req, 'запрос', 'запроса', 'запросов')} к ПоискКино`;
+  }
   const failed = failedItems().length, retryBtn = $('#retry-errors');
   retryBtn.classList.toggle('hidden', !failed);
   if (!retryBtn.disabled) retryBtn.textContent = `Повторить ошибки (${failed})`;
@@ -1143,15 +1214,21 @@ function exportName(label, ts) {
   const clean = String(label || 'результаты').replace(/[\\/:*?"<>|\u0000-\u001f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120).trim();
   return `kp-check - ${clean} - ${date}.csv`;
 }
-function downloadCsv(rows, stOf, label, ts) {
+// rows of a «Топ фильмов» export: the header and one row per film (used by «Скачать CSV» and «Копировать»)
+function exportRows(rows, stOf) {
   const head = ['№', 'kinopoisk_id', 'Название', 'Оригинальное название', 'Год', 'Рейтинг КП', 'Рейтинг IMDb', 'Тип', 'Жанры', 'Страны', 'Премьера',
     'IMDb ID', 'Возраст', 'Длительность, мин', 'Описание', 'Постер (малый)', 'Постер',
-    'В базе', 'Переводов', 'Качество', 'Переводы', 'Гео-блок', 'Наши сайты', 'Статус'];
+    'В базе', 'Переводов', 'Качество', 'Переводы', 'Гео-блок', 'Наши сайты', 'Статус', 'Режиссёр', 'Актёры'];
   const lines = [head].concat(rows.map(it => [it.rank, it.kinopoisk_id, it.name, it.name_orig, it.year, it.rating_kp, it.rating_imdb, TYPE_LABEL[it.kp_type] || it.kp_type,
     (it.genres || []).join(', '), (it.countries || []).join(', '), it.premiere_ru || '',
     it.imdb_id || '', ageLabel(it.age_limit), it.duration || '', it.description || '', it.poster_small || '', it.poster_url || '',
     it.vb ? (it.vb.in_db ? 1 : 0) : '', it.vb ? it.vb.videos : '', it.vb ? it.vb.qualities.join(', ') : '', it.vb ? it.vb.translators.join(', ') : '',
-    it.vb ? it.vb.blocked.join(', ') : '', (it.sites || []).map(s => s.site).join(', '), STATUS[stOf(it)].label]));
+    it.vb ? it.vb.blocked.join(', ') : '', (it.sites || []).map(s => s.site).join(', '), STATUS[stOf(it)].label,
+    (it.directors || []).join(', '), (it.actors || []).join(', ')]));
+  return lines;
+}
+function downloadCsv(rows, stOf, label, ts) {
+  const lines = exportRows(rows, stOf);
   const csv = '﻿' + lines.map(r => r.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(';')).join('\n');
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([csv], {type: 'text/csv'}));
@@ -1187,7 +1264,7 @@ function renderSaved() {
       <td class="nowrap">${fmtTime(r.updated_at)}</td>
       <td>${r.mode === 'collection' ? `<span class="muted">${SAVED_MODE.collection} ·</span> ` : ''}${esc(r.label)} <span class="muted">${esc(pages(r))}</span></td>
       <td class="num">${r.count}</td><td class="num">${r.gap}</td>
-      <td class="nowrap"><button class="btn" data-act="csv">Скачать CSV</button> <button class="btn" data-act="open">Открыть</button> <button class="btn" data-act="del" title="Удалить сохранённую проверку">✕</button></td>
+      <td class="nowrap"><button class="btn" data-act="csv">Скачать CSV</button> <button class="btn" data-act="copy" title="Скопировать таблицу (те же колонки, что в CSV) — можно сразу вставить в Google Таблицы или Excel">Копировать</button> <button class="btn" data-act="open">Открыть</button> <button class="btn" data-act="del" title="Удалить сохранённую проверку">✕</button></td>
     </tr>`).join('') + '</tbody></table>';
 }
 $('#saved-prev').onclick = () => { SAVED_PAGE--; renderSaved(); };
@@ -1202,6 +1279,14 @@ $('#saved-list').addEventListener('click', async (e) => {
     return;
   }
   btn.disabled = true;
+  if (act === 'copy') {
+    try {
+      const n = await copySavedCheck(id);
+      toast(`Скопировано: ${fmtNum(n)} ${plural(n, 'фильм', 'фильма', 'фильмов')}. Вставьте в таблицу (Ctrl+V).`);
+    } catch (err) { toast(err.message); }
+    finally { btn.disabled = false; }
+    return;
+  }
   try {
     const d = await api('/api/saved/' + id);
     if (act === 'csv') {
@@ -1221,6 +1306,36 @@ $('#saved-list').addEventListener('click', async (e) => {
   } catch (err) { toast(err.message); }
   finally { btn.disabled = false; }
 });
+
+// ---------------- one-click copy of a saved check, tab-separated so it pastes into Google Sheets / Excel as a table
+const COPY_MAX_BYTES = 20 * 1048576;  // above this, offer «Скачать CSV»: very large clipboard texts can freeze a tab
+async function savedCheckText(id) {
+  const d = await api('/api/saved/' + id);
+  const clean = (v) => String(v ?? '').replace(/[\t\r\n]+/g, ' ');  // a tab or line break inside a cell would split it
+  const text = exportRows(d.items, it => statusOf(it, '')).map(r => r.map(clean).join('\t')).join('\n');
+  if (text.length * 2 > COPY_MAX_BYTES) throw new Error(`Слишком много данных для буфера обмена (${fmtBytes(text.length * 2)}): используйте «Скачать CSV»`);
+  return {text, count: d.items.length};
+}
+async function copySavedCheck(id) {
+  let count = 0;
+  const job = savedCheckText(id).then(r => { count = r.count; return r.text; });
+  // the clipboard is only allowed during the click: hand it a promise right away, filled once the films arrive
+  if (window.ClipboardItem && navigator.clipboard && navigator.clipboard.write) {
+    try {
+      await navigator.clipboard.write([new ClipboardItem({'text/plain': job.then(t => new Blob([t], {type: 'text/plain'}))})]);
+      return count;
+    } catch (e) { if (/много данных/.test(e.message)) throw e; }  // other errors: try the older ways below
+  }
+  const text = await job;
+  try { await navigator.clipboard.writeText(text); return count; } catch (e) { /* e.g. a plain-http page */ }
+  const ta = Object.assign(document.createElement('textarea'), {value: text});
+  ta.style.cssText = 'position:fixed;top:-1000px;opacity:0';
+  document.body.appendChild(ta); ta.select();
+  const ok = document.execCommand('copy');
+  ta.remove();
+  if (!ok) throw new Error('Браузер не дал доступ к буферу обмена: используйте «Скачать CSV»');
+  return count;
+}
 
 // ---------------- «Пересечения»: between our sites and between saved checks
 const KIND_LABEL = {film: 'фильмы', series: 'сериалы'};
@@ -1404,7 +1519,8 @@ async function loadBulkJobs() {
       <td>${esc(j.source)}</td>
       <td style="min-width:180px"><div class="small">${fmtNum(j.done)} / ${fmtNum(j.total)} · ${pct}%</div>
         <div class="progress" style="margin-top:4px"><div style="width:${pct}%"></div></div>
-        <div class="small muted">в базе: ${fmtNum(j.in_db)}${j.errors ? ` · ошибок: ${fmtNum(j.errors)}` : ''}</div></td>
+        <div class="small muted">в базе: ${fmtNum(j.in_db)}${j.errors ? ` · ошибок: ${fmtNum(j.errors)}` : ''}</div>
+        ${j.details ? `<div class="small muted" title="Данные о фильмах из ПоискКино: найдено / обработано, запросов">данные: ${fmtNum(j.details_found)} из ${fmtNum(j.details_done)} · запросов ПоискКино: ${fmtNum(j.details_requests)}</div>` : ''}</td>
       <td class="small">${j.speed ? `${j.speed}/с` : ''}${j.eta_seconds ? `<div class="muted">осталось ≈ ${fmtDur(j.eta_seconds)}</div>` : ''}</td>
       <td><span class="badge ${cls}">${label}</span>${j.message ? `<div class="small err" style="max-width:260px">${esc(j.message)}</div>` : ''}</td>
       <td><div class="row" style="gap:6px;flex-wrap:nowrap">${acts.join('')}</div></td>
@@ -1495,7 +1611,8 @@ async function loadBulkResults() {
 $('#bulk-run').onclick = async () => {
   const btn = $('#bulk-run'); btn.disabled = true; $('#bulk-status').textContent = 'Создаём проверку…';
   try {
-    const j = await api('/api/bulk', {method: 'POST', body: {text: $('#bulk-text').value, sites: [...BS.selected], refresh: $('#bulk-refresh').checked}});
+    const j = await api('/api/bulk', {method: 'POST', body: {text: $('#bulk-text').value, sites: [...BS.selected],
+      refresh: $('#bulk-refresh').checked, details: $('#bulk-details').checked}});
     $('#bulk-status').textContent = `Проверка запущена: ${fmtNum(j.total)} фильмов.`;
     $('#bulk-text').value = ''; BS.selected.clear(); renderBulkSites();
     openBulkJob(j.id);
@@ -1536,7 +1653,31 @@ function renderBulkSites() {
   $('#bs-all').disabled = !shown.length;
   updateBulkSitesSummary();
 }
+// how many films the check covers and what loading their details from ПоискКино would cost
+let bulkEstTimer;
+function updateBulkEstimate() {
+  clearTimeout(bulkEstTimer);
+  bulkEstTimer = setTimeout(async () => {
+    const el = $('#bulk-est');
+    if (!$('#bulk-text').value.trim() && !BS.selected.size) { el.textContent = ''; return; }
+    let r; try { r = await api('/api/bulk/preview', {method: 'POST', body: {text: $('#bulk-text').value, sites: [...BS.selected]}}); } catch (e) { return; }
+    let t = `Фильмов в проверке: ${fmtNum(r.films)}.`;
+    if ($('#bulk-details').checked) {
+      if (!r.pk_token_set) t += ' Для загрузки данных о фильмах укажите токен ПоискКино в настройках.';
+      else if (!r.details_needed) t += ' Данные обо всех фильмах уже есть — запросы к ПоискКино не нужны.';
+      else {
+        const left = Math.max(0, 200 - r.pk_used_today);
+        t += ` Данные нужно загрузить для ${fmtNum(r.details_needed)}: ≈ ${fmtNum(r.details_requests)} ${plural(r.details_requests, 'запрос', 'запроса', 'запросов')} к ПоискКино`
+          + ` (сегодня осталось ${fmtNum(left)} из 200).` + (r.details_requests > left ? ' Остальное догрузится после полуночи по Москве: нажмите «Продолжить».' : '');
+      }
+    }
+    el.textContent = t;
+  }, 300);
+}
+$('#bulk-text').addEventListener('input', updateBulkEstimate);
+$('#bulk-details').addEventListener('change', updateBulkEstimate);
 function updateBulkSitesSummary() {
+  updateBulkEstimate();
   const n = BS.selected.size;
   $('#bs-none').disabled = !n;
   if (!n) { $('#bs-sum').textContent = SITES.length ? 'Сайты не выбраны.' : ''; return; }
@@ -1548,8 +1689,8 @@ function updateBulkSitesSummary() {
     try {
       const r = await api('/api/bulk/preview', {method: 'POST', body: {sites: [...BS.selected]}});
       const el = $('#bs-unique'); if (!el) return;
-      el.textContent = fmtNum(r.films);
-      el.title = r.films < r.rows ? `${fmtNum(r.rows - r.films)} повторяющихся фильмов будут проверены один раз` : '';
+      el.textContent = fmtNum(r.site_films);
+      el.title = r.site_films < r.rows ? `${fmtNum(r.rows - r.site_films)} повторяющихся фильмов будут проверены один раз` : '';
     } catch (e) {}
   }, 250);
 }

@@ -7,6 +7,7 @@ the job status, which is how pause / cancel / delete take effect. Results are re
 with the "already on our sites" status computed on the fly from the entries table.
 """
 import asyncio
+import math
 import csv
 import io
 import json
@@ -16,12 +17,15 @@ import time
 import uuid
 from typing import Optional
 
+import httpx
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import PlainTextResponse, StreamingResponse
 from pydantic import BaseModel
 
 from app.soax import VbClient
-from app.main import FatalApiError, db, fold, get_settings, sites_for, vb_cache_read, vb_cache_write, vb_lookup
+from app.main import (PK_DETAIL_FIELDS, PK_ID_RANGE, PK_MOVIE_PATH, PK_PAGE_SIZE, ApiError, FatalApiError, db, fold,
+                      get_settings, msk_today, pk_get, pk_item, save_kp_films, sites_for, vb_cache_read, vb_cache_write,
+                      vb_lookup)
 
 log = logging.getLogger("bulk")
 router = APIRouter()
@@ -68,6 +72,13 @@ async def bulk_startup():
     with db() as c:
         c.execute("PRAGMA journal_mode=WAL")  # readers (result pages) don't wait for the worker's writes
         c.executescript(SCHEMA)
+        # film details from ПоискКино (added later): per job counters and a per-film state
+        have = {r["name"] for r in c.execute("PRAGMA table_info(bulk_jobs)")}
+        for col in ("details", "details_done", "details_found", "details_requests"):
+            if col not in have:
+                c.execute(f"ALTER TABLE bulk_jobs ADD COLUMN {col} INTEGER NOT NULL DEFAULT 0")
+        if "det" not in {r["name"] for r in c.execute("PRAGMA table_info(bulk_items)")}:
+            c.execute("ALTER TABLE bulk_items ADD COLUMN det INTEGER")  # NULL = to look up, 1 = known/found, 2 = not found
     WAKE = asyncio.Event()
     LOOP = asyncio.get_running_loop()
     t = asyncio.create_task(_worker())
@@ -111,17 +122,20 @@ async def _process_some(job_id: str, s: dict, vb: VbClient) -> bool:
     """Runs a few batches over one connection; False when the job has nothing more to do now."""
     for _ in range(BATCHES_PER_CLIENT):
         with db() as c:
-            job = c.execute("SELECT status, refresh FROM bulk_jobs WHERE id=?", (job_id,)).fetchone()
+            job = c.execute("SELECT status, refresh, details FROM bulk_jobs WHERE id=?", (job_id,)).fetchone()
             if not job or job["status"] != "running":
                 return False
             rows = c.execute(
-                "SELECT seq, kinopoisk_id FROM bulk_items WHERE job_id=? AND state='pending' ORDER BY seq LIMIT ?",
+                "SELECT seq, kinopoisk_id, det FROM bulk_items WHERE job_id=? AND state='pending' ORDER BY seq LIMIT ?",
                 (job_id, BATCH)).fetchall()
         if not rows:
             with db() as c:
                 c.execute("UPDATE bulk_jobs SET status='done', finished_at=?, message=NULL "
                           "WHERE id=? AND status='running'", (int(time.time()), job_id))
             return False
+
+        if job["details"] and any(r["det"] is None for r in rows) and not await _load_details(job_id, s):
+            return False  # paused: ПоискКино refused (daily limit, token…)
 
         sem = asyncio.Semaphore(max(1, int(s.get("concurrency") or 5)))
         # cache: one read and one write per batch instead of two connections per film
@@ -182,11 +196,75 @@ async def _process_some(job_id: str, s: dict, vb: VbClient) -> bool:
 
 # ---------------------------------------------------------------- jobs API
 
+def known_film_ids(ids: list[int]) -> set[int]:
+    """Films whose details the app already has (from Kinopoisk or ПоискКино): no request needed for them."""
+    out: set[int] = set()
+    with db() as c:
+        for i in range(0, len(ids), 500):
+            chunk = ids[i:i + 500]
+            out |= {r[0] for r in c.execute(
+                f"SELECT id FROM kp_films WHERE name IS NOT NULL AND pk_full=1 AND id IN ({','.join('?' * len(chunk))})",
+                chunk)}
+    return out
+
+
+def detail_requests(ids: list[int]) -> tuple[int, int]:
+    """(films that need a lookup, ПоискКино requests for them): one request covers up to 250 films."""
+    lo, hi = PK_ID_RANGE
+    need = [i for i in ids if lo <= i <= hi]
+    need = [i for i in need if i not in known_film_ids(need)]
+    return len(need), math.ceil(len(need) / PK_PAGE_SIZE)
+
+
+def pk_used_today() -> int:
+    with db() as c:
+        return c.execute("SELECT COALESCE(SUM(count), 0) FROM kp_usage WHERE day=? AND endpoint LIKE 'pk:%'",
+                         (msk_today(),)).fetchone()[0]
+
+
+async def _load_details(job_id: str, s: dict) -> bool:
+    """Film details for the next films of a job: up to 250 films a request; known films cost nothing.
+    False when ПоискКино refused and the job was paused."""
+    with db() as c:
+        chunk = c.execute("SELECT seq, kinopoisk_id FROM bulk_items WHERE job_id=? AND det IS NULL ORDER BY seq LIMIT ?",
+                          (job_id, PK_PAGE_SIZE)).fetchall()
+    ids = list(dict.fromkeys(r["kinopoisk_id"] for r in chunk))
+    known = known_film_ids(ids)
+    lo, hi = PK_ID_RANGE
+    ask = [i for i in ids if i not in known and lo <= i <= hi]
+    found, requests = set(), 0
+    if ask:
+        try:
+            async with httpx.AsyncClient(timeout=60) as client:
+                data = await pk_get(client, s, PK_MOVIE_PATH, {"id": ask, "limit": PK_PAGE_SIZE, "page": 1,
+                                                               "selectFields": PK_DETAIL_FIELDS}, use_cache=False, store=False)
+            requests = 1
+        except (ApiError, httpx.HTTPError) as e:
+            with db() as c:
+                c.execute("UPDATE bulk_jobs SET status='paused', message=? WHERE id=? AND status='running'",
+                          (f"Данные о фильмах (ПоискКино): {e}. Устраните причину и нажмите «Продолжить»: суточный лимит "
+                           f"обновляется в полночь по Москве, токен меняется в «Настройках». Или запустите проверку "
+                           f"без загрузки данных.", job_id))
+            return False
+        items = [pk_item(d, 0) for d in data.get("docs") or [] if d.get("id")]
+        save_kp_films(items)
+        found = {it["kinopoisk_id"] for it in items}
+    ok = known | found
+    with db() as c:
+        c.executemany("UPDATE bulk_items SET det=? WHERE job_id=? AND seq=?",
+                      [(1 if r["kinopoisk_id"] in ok else 2, job_id, r["seq"]) for r in chunk])
+        c.execute("UPDATE bulk_jobs SET details_done=details_done+?, details_found=details_found+?, "
+                  "details_requests=details_requests+? WHERE id=?",
+                  (len(chunk), sum(1 for r in chunk if r["kinopoisk_id"] in ok), requests, job_id))
+    return True
+
+
 class BulkReq(BaseModel):
     text: str = ""
     site: Optional[str] = None  # also take every kinopoisk_id of this site from our list
     sites: list[str] = []       # same, for several sites (films on several of them are checked once)
     refresh: bool = False
+    details: bool = False       # also load each film's details (genres, countries, ratings…) from ПоискКино
 
 
 def site_film_ids(sites: list[str]) -> list[int]:
@@ -238,10 +316,12 @@ def create_job(req: BulkReq):
         raise HTTPException(400, "Не указано ни одного ID Кинопоиска")
     if len(ids) > MAX_IDS:
         raise HTTPException(400, f"Не больше {MAX_IDS:,} ID за одну проверку".replace(",", " "))
+    if req.details and not get_settings()["pk_token"]:
+        raise HTTPException(400, "Для загрузки данных о фильмах нужен токен ПоискКино (Настройки) — или снимите галочку")
     job_id = uuid.uuid4().hex[:12]
     with db() as c:
-        c.execute("INSERT INTO bulk_jobs(id, created_at, status, source, refresh, total) VALUES (?,?,?,?,?,?)",
-                  (job_id, int(time.time()), "running", (lambda t: t[:1].upper() + t[1:])(" + ".join(parts)), 1 if req.refresh else 0, len(ids)))
+        c.execute("INSERT INTO bulk_jobs(id, created_at, status, source, refresh, total, details) VALUES (?,?,?,?,?,?,?)",
+                  (job_id, int(time.time()), "running", (lambda t: t[:1].upper() + t[1:])(" + ".join(parts)), 1 if req.refresh else 0, len(ids), 1 if req.details else 0))
         c.executemany("INSERT INTO bulk_items(job_id, seq, kinopoisk_id) VALUES (?,?,?)",
                       ((job_id, i + 1, kid) for i, kid in enumerate(ids)))
     _wake()
@@ -250,20 +330,24 @@ def create_job(req: BulkReq):
 
 class SitesReq(BaseModel):
     sites: list[str] = []
+    text: str = ""
 
 
 @router.post("/api/bulk/preview")
 def preview_sites(req: SitesReq):
-    """How many films a check of these sites would cover (each film counted once)."""
+    """What a check of these IDs + sites would cover (each film counted once), and what loading details would cost."""
     sites = [x for x in dict.fromkeys(req.sites) if x]
-    if not sites:
-        return {"sites": 0, "films": 0, "rows": 0}
     rows = 0
     with db() as c:
         for i in range(0, len(sites), 500):
             chunk = sites[i:i + 500]
             rows += c.execute(f"SELECT COUNT(*) FROM entries WHERE site IN ({','.join('?' * len(chunk))})", chunk).fetchone()[0]
-    return {"sites": len(sites), "films": len(site_film_ids(sites)), "rows": rows}
+    text_ids = [int(x) for x in re.findall(r"\d+", req.text or "")]
+    ids = list(dict.fromkeys(i for i in [*text_ids, *(site_film_ids(sites) if sites else [])] if i > 0))
+    need, requests = detail_requests(ids)
+    return {"sites": len(sites), "films": len(ids), "site_films": len(site_film_ids(sites)) if sites else 0, "rows": rows,
+            "details_needed": need, "details_requests": requests, "pk_used_today": pk_used_today(),
+            "pk_token_set": bool(get_settings()["pk_token"])}
 
 
 @router.get("/api/bulk")
@@ -356,7 +440,7 @@ def _query(job_id: str, site: str, q: str):
     on_site += ")"
     inner = (f"SELECT i.*, {on_site} AS on_site, f.name AS kp_name, f.name_orig AS kp_name_orig, f.year AS kp_year, "
              f"f.type AS kp_type, f.rating_kp, f.rating_imdb, f.genres AS kp_genres, f.countries AS kp_countries, "
-             f"f.imdb_id, f.description, f.age_limit, f.duration, f.poster_small, f.poster_url "
+             f"f.imdb_id, f.description, f.age_limit, f.duration, f.poster_small, f.poster_url, f.directors, f.actors "
              f"FROM bulk_items i LEFT JOIN kp_films f ON f.id = i.kinopoisk_id WHERE i.job_id = ?")
     params.append(job_id)
     q = (q or "").strip()
@@ -379,6 +463,7 @@ def _item_out(r, sites: dict) -> dict:
         "genres": loads(r["kp_genres"]), "countries": loads(r["kp_countries"]),
         "imdb_id": r["imdb_id"], "description": r["description"], "age_limit": r["age_limit"],
         "duration": r["duration"], "poster_small": r["poster_small"], "poster_url": r["poster_url"],
+        "directors": loads(r["directors"]), "actors": loads(r["actors"]),
         "error": r["error"], "sites": sites.get(r["kinopoisk_id"], []),
         "vb": None if r["state"] != "done" else {
             "in_db": bool(r["in_db"]), "videos": r["videos"] or 0, "translators": loads(r["translators"]),
@@ -425,7 +510,7 @@ def export_csv(job_id: str, site: str = "", status: str = "", q: str = ""):
         w.writerow(["№", "kinopoisk_id", "Название", "Оригинальное название", "Год", "Рейтинг КП", "Рейтинг IMDb",
                     "Тип", "Жанры", "Страны", "IMDb ID", "Возраст", "Длительность, мин", "Описание", "Постер (малый)", "Постер",
                     "В базе", "Переводов", "Качество", "Переводы", "Гео-блок", "Наши сайты",
-                    "Статус", "Ошибка"])
+                    "Статус", "Ошибка", "Режиссёр", "Актёры"])
         yield "﻿" + buf.getvalue()
         for chunk, sites in _filtered_rows(job_id, site, status, q):
             buf = io.StringIO()
@@ -441,7 +526,7 @@ def export_csv(job_id: str, site: str = "", status: str = "", q: str = ""):
                             "" if not it["vb"] else (1 if vb["in_db"] else 0), vb.get("videos", ""),
                             ", ".join(vb.get("qualities", [])), ", ".join(vb.get("translators", [])),
                             ", ".join(vb.get("blocked", [])), ", ".join(s["site"] for s in it["sites"]),
-                            STATUS_LABELS[it["st"]], it["error"] or ""])
+                            STATUS_LABELS[it["st"]], it["error"] or "", ", ".join(it["directors"]), ", ".join(it["actors"])])
             yield buf.getvalue()
 
     return StreamingResponse(gen(), media_type="text/csv",
